@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>webssh — Direct SSH (WebAuthn) + Eternal Terminal</title>
+  <link rel="stylesheet" href="/vendor/xterm/xterm.css" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">
+      <span class="dot" id="status-dot"></span>
+      <strong>webssh</strong>
+      <span id="status-text">Idle</span>
+    </div>
+    <div class="actions">
+      <button id="btn-setup" type="button">Hardware Key</button>
+      <button id="btn-connect" type="button" class="primary">Connect</button>
+      <button id="btn-drop" type="button" title="Drop WS to test ET recovery" hidden>Test Drop</button>
+      <button id="btn-reset" type="button" title="Disconnect current ET session" hidden>New Session</button>
+    </div>
+  </header>
+
+  <main id="terminal-wrap">
+    <div id="terminal"></div>
+
+    <section id="panel" class="panel">
+      <h1>Direct SSH + Eternal Terminal</h1>
+      <p class="subtitle">
+        Static client over <code>websockify</code>. Authenticates directly to <code>sshd</code>
+        via hardware WebAuthn (<code>webauthn-sk-ecdsa-sha2-nistp256@openssh.com</code>),
+        bootstraps <code>etterminal</code>, and holds an E2E-encrypted Eternal Terminal session.
+      </p>
+
+      <div class="field-row">
+        <label for="input-target">Target</label>
+        <select id="input-target"></select>
+      </div>
+
+      <div class="field-row">
+        <label for="input-user">SSH User</label>
+        <input id="input-user" type="text" placeholder="blmarket" autocomplete="username" />
+      </div>
+
+      <div class="field-row">
+        <label for="input-hostfp">Pinned Host Key Fingerprint (optional TOFU)</label>
+        <input id="input-hostfp" type="text" placeholder="SHA256:..." />
+      </div>
+
+      <div class="panel-buttons">
+        <button id="btn-register-key" type="button">1. Register Hardware WebAuthn Key (P-256)</button>
+        <button id="btn-panel-connect" type="button" class="primary">2. Connect via Hardware Key</button>
+      </div>
+
+      <div id="key-box" class="key-box" hidden>
+        <label>Add this line to <code>~/.ssh/authorized_keys</code> on the server:</label>
+        <textarea id="authkeys-out" readonly rows="3"></textarea>
+        <div class="key-meta" id="key-meta"></div>
+      </div>
+
+      <pre id="log-box" class="log-box"></pre>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

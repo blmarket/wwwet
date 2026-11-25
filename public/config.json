@@ -1,0 +1,12 @@
+{
+  "wsPath": "/ws",
+  "targets": [
+    {
+      "id": "localhost",
+      "label": "localhost",
+      "sshToken": "localhost-ssh",
+      "etToken": "localhost-et",
+      "etTerminalPath": "etterminal"
+    }
+  ]
+}
