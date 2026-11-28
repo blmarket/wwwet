@@ -221,6 +221,7 @@ async function connectFresh(): Promise<void> {
   await idbSet(KEY_TARGET, target.id);
 
   const expectedFp = inputHostFp.value.trim() || undefined;
+
   const sshWsUrl = wsUrlForToken(appConfig.wsPath, target.sshToken);
   const etWsUrl = wsUrlForToken(appConfig.wsPath, target.etToken);
 
@@ -235,16 +236,15 @@ async function connectFresh(): Promise<void> {
   try {
     const { fingerprint } = await ssh.connect({
       expectedHostKeyFingerprint: expectedFp,
-      onHostKey: async ({ fingerprint: fp }) => {
-        if (!expectedFp) {
-          inputHostFp.value = fp;
-          await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, fp);
-          log(`Pinned SSH host key for ${target.id} (TOFU): ${fp}`);
-        }
-        return true;
-      },
     });
-    log(`SSH KEX complete (${target.id} ${fingerprint})`);
+    if (expectedFp) {
+      await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, expectedFp);
+      log(`SSH KEX complete & host key verified (${target.id} ${fingerprint})`);
+    } else {
+      inputHostFp.value = fingerprint;
+      await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, fingerprint);
+      log(`SSH KEX complete & pinned host key (${target.id} ${fingerprint})`);
+    }
 
     const signer = createBrowserWebAuthnSigner(keyMetaStored);
     await ssh.authenticatePublicKey(user, signer);
@@ -317,9 +317,42 @@ btnRegisterKey.addEventListener('click', async () => {
     });
     await idbSet(KEY_WEBAUTHN, meta);
     showKeyMeta(meta);
-    log('Hardware WebAuthn P-256 key registered! Copy the authorized_keys line to your server.');
+
+    const target = getSelectedTarget();
+    await idbSet(KEY_TARGET, target.id);
+    const existingFp = inputHostFp.value.trim();
+    if (existingFp) {
+      await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, existingFp);
+      setStatus('idle', 'Key registered');
+      log('Hardware WebAuthn P-256 key registered! Copy the authorized_keys line to your server.');
+      return;
+    }
+
+    log('Hardware WebAuthn P-256 key registered! Retrieving server host key fingerprint…');
+    const sshWsUrl = wsUrlForToken(appConfig.wsPath, target.sshToken);
+    const ssh = new SshClient({
+      wsUrl: sshWsUrl,
+      onStatus: (_s, m) => {
+        setStatus('connecting', m);
+        log(m);
+      },
+    });
+    try {
+      const fingerprint = await ssh.fetchHostKeyFingerprint();
+      await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, fingerprint);
+      inputHostFp.value = fingerprint;
+      setStatus('idle', 'Key registered & host key pinned');
+      log(`Pinned SSH host key for ${target.id}: ${fingerprint}`);
+      log('Copy the authorized_keys line to your server and verify the pinned host key fingerprint.');
+    } catch (fpErr) {
+      const msg = `Key registered, but failed to retrieve SSH host key fingerprint for ${target.id}: ${errorMessage(fpErr)}`;
+      setStatus('error', msg);
+      log(`ERROR: ${msg}`);
+    }
   } catch (err) {
-    log(`Registration failed: ${errorMessage(err)}`);
+    const msg = `Registration failed: ${errorMessage(err)}`;
+    setStatus('error', msg);
+    log(msg);
   }
 });
 

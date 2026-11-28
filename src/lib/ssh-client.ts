@@ -462,7 +462,7 @@ export class SshClient {
     this.hostKeyFingerprint = fingerprint;
     this.hostKeyBlob = hostKeyBlob;
 
-    if (expectedHostKeyFingerprint && expectedHostKeyFingerprint !== fingerprint) {
+    if (expectedHostKeyFingerprint !== undefined && expectedHostKeyFingerprint !== fingerprint) {
       throw new Error(
         `SSH host key mismatch! Expected ${expectedHostKeyFingerprint}, got ${fingerprint}`
       );
@@ -506,6 +506,19 @@ export class SshClient {
     }
     this.onStatus('ssh-kex-ok', `SSH encrypted (${fingerprint})`);
     return { fingerprint, serverVersion };
+  }
+
+  /**
+   * Perform SSH KEX solely to verify and retrieve the server's host key fingerprint,
+   * then immediately close the transport.
+   */
+  async fetchHostKeyFingerprint(): Promise<string> {
+    try {
+      const { fingerprint } = await this.connect();
+      return fingerprint;
+    } finally {
+      this.close();
+    }
   }
 
   /**

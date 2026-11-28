@@ -270,9 +270,35 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
     assert.equal(jsRes.status, 200);
     assert.match(jsRes.headers.get('content-type') || '', /javascript/);
 
-    // Step 1: Hardware WebAuthn SSH bootstrap via websockify ?token=localhost-ssh
-    ssh = new SshClient({ wsUrl: `ws://127.0.0.1:${wsPort}/ws?token=localhost-ssh` });
-    await ssh.connect();
+    // Step 1a: Initial registration step — retrieve & pin SSH host key fingerprint
+    const sshWsUrl = `ws://127.0.0.1:${wsPort}/ws?token=localhost-ssh`;
+    const probeSsh = new SshClient({ wsUrl: sshWsUrl });
+    const pinnedFingerprint = await probeSsh.fetchHostKeyFingerprint();
+    const expectedFromKeygen = execFileSync('ssh-keygen', ['-lf', `${hostKeyPath}.pub`], {
+      encoding: 'utf8',
+    })
+      .trim()
+      .split(/\s+/)[1];
+    assert.equal(pinnedFingerprint, expectedFromKeygen);
+
+    // Step 1b: Subsequent connection with mismatched or empty fingerprint must be rejected
+    const badFpSsh = new SshClient({ wsUrl: sshWsUrl });
+    await assert.rejects(
+      () => badFpSsh.connect({ expectedHostKeyFingerprint: 'SHA256:mismatchedFingerprintValue' }),
+      /SSH host key mismatch/
+    );
+    badFpSsh.close();
+
+    const emptyFpSsh = new SshClient({ wsUrl: sshWsUrl });
+    await assert.rejects(
+      () => emptyFpSsh.connect({ expectedHostKeyFingerprint: '' }),
+      /SSH host key mismatch/
+    );
+    emptyFpSsh.close();
+
+    // Step 1c: Hardware WebAuthn SSH bootstrap via websockify ?token=localhost-ssh with verified pinned fingerprint
+    ssh = new SshClient({ wsUrl: sshWsUrl });
+    await ssh.connect({ expectedHostKeyFingerprint: pinnedFingerprint });
     await ssh.authenticatePublicKey(os.userInfo().username, signer);
 
     const { clientId, passkey } = await bootstrapEtOverSsh(ssh, {
