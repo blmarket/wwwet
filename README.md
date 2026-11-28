@@ -23,6 +23,10 @@ If it's broken, it means one or more of below:
   server
 - Client's browser is so insecure so that it mocks your security token.
 
+## Requirements
+
+Running sshd (port 22), et (port 2022)
+
 ## Development
 
 Run the auto-reloading Vite dev server (reloads automatically on changes to `src/`, `index.html`, and `public/`, and bridges `/ws?token=...` to `localhost-ssh` / `localhost-et`):
