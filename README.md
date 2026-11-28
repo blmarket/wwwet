@@ -23,6 +23,29 @@ If it's broken, it means one or more of below:
   server
 - Client's browser is so insecure so that it mocks your security token.
 
+## Development
+
+Run the auto-reloading Vite dev server (reloads automatically on changes to `src/`, `index.html`, and `public/`, and bridges `/ws?token=...` to `localhost-ssh` / `localhost-et`):
+
+```bash
+npm run dev
+```
+
+Or via Nix:
+
+```bash
+nix run .#dev
+```
+
+Then open `http://127.0.0.1:5173`.
+
+Optional environment variables:
+
+- `WEBSSH_DEV_HOST` / `WEBSSH_DEV_PORT`: Listen host and port (default: `127.0.0.1:5173`)
+- `WEBSSH_SSH_TARGET` / `WEBSSH_ET_TARGET`: Override default `localhost-ssh` (`127.0.0.1:22`) and `localhost-et` (`127.0.0.1:2022`) targets
+- `WEBSSH_TARGET_CONFIG`: Path to a `websockify` `TokenFile` (`token: host:port` lines)
+- `WEBSSH_WS_TARGET`: Proxy `/ws` to an external `websockify` server (e.g. `http://127.0.0.1:8765`) instead of using the built-in TCP bridge
+
 ## Quick Start (Nix)
 
 Run the standalone `websockify` server with bundled static assets:

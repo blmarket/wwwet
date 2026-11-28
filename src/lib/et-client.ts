@@ -516,6 +516,14 @@ export class EtClient {
     }
   }
 
+  /** Skip any pending reconnect backoff timer and retry immediately. */
+  retryNow(): void {
+    if (this.closed || !this._reconnectTimer) return;
+    clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = null;
+    void this.reconnectOnce(500);
+  }
+
   /** Force-drop the current WebSocket (useful for testing lid-close recovery). */
   dropTransport(): void {
     if (this.stream) {

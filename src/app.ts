@@ -17,6 +17,12 @@ const KEY_WEBAUTHN = 'webauthn_key_meta';
 const KEY_USER = 'ssh_username';
 const KEY_TARGET = 'ssh_target_id';
 const KEY_HOSTFP_PREFIX = 'ssh_host_fingerprint:';
+const KEY_FONT_SIZE = 'terminal_font_size';
+
+const DEFAULT_FONT_SIZE = 14;
+const MIN_FONT_SIZE = 10;
+const MAX_FONT_SIZE = 28;
+const DEFAULT_TITLE = document.title;
 
 interface TargetConfig {
   id: string;
@@ -56,8 +62,13 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const sessionHud = requireElement<HTMLDivElement>('session-hud');
+const hudTrigger = requireElement<HTMLButtonElement>('hud-trigger');
+const hudPillText = requireElement<HTMLSpanElement>('hud-pill-text');
+const hudPopover = requireElement<HTMLDivElement>('hud-popover');
+const hudSession = requireElement<HTMLDivElement>('hud-session');
 const statusDot = requireElement<HTMLSpanElement>('status-dot');
-const statusText = requireElement<HTMLSpanElement>('status-text');
+const statusText = requireElement<HTMLDivElement>('status-text');
 const panel = requireElement<HTMLElement>('panel');
 const inputTarget = requireElement<HTMLSelectElement>('input-target');
 const inputUser = requireElement<HTMLInputElement>('input-user');
@@ -66,12 +77,15 @@ const keyBox = requireElement<HTMLDivElement>('key-box');
 const authKeysOut = requireElement<HTMLTextAreaElement>('authkeys-out');
 const keyMeta = requireElement<HTMLDivElement>('key-meta');
 const logBox = requireElement<HTMLPreElement>('log-box');
-const btnSetup = requireElement<HTMLButtonElement>('btn-setup');
-const btnConnect = requireElement<HTMLButtonElement>('btn-connect');
-const btnDrop = requireElement<HTMLButtonElement>('btn-drop');
-const btnReset = requireElement<HTMLButtonElement>('btn-reset');
+const btnFontDec = requireElement<HTMLButtonElement>('btn-font-dec');
+const btnFontReset = requireElement<HTMLButtonElement>('btn-font-reset');
+const btnFontInc = requireElement<HTMLButtonElement>('btn-font-inc');
+const btnFullscreen = requireElement<HTMLButtonElement>('btn-fullscreen');
+const btnDisconnect = requireElement<HTMLButtonElement>('btn-disconnect');
 const btnRegisterKey = requireElement<HTMLButtonElement>('btn-register-key');
 const btnPanelConnect = requireElement<HTMLButtonElement>('btn-panel-connect');
+
+let activeSessionLabel = '';
 
 function log(msg: string): void {
   const ts = new Date().toLocaleTimeString();
@@ -82,6 +96,25 @@ function log(msg: string): void {
 function setStatus(state: string, text: string): void {
   statusDot.className = `dot ${state}`;
   statusText.textContent = text;
+  hudPillText.textContent = text;
+  const isAlert = state === 'reconnecting' || state === 'error' || state === 'terminated';
+  sessionHud.classList.toggle('alert', isAlert);
+
+  if (activeSessionLabel) {
+    const prefix = state === 'reconnecting' ? '⟳ ' : state === 'error' ? '⚠ ' : '';
+    document.title = `${prefix}${activeSessionLabel} — webssh`;
+  } else {
+    document.title = DEFAULT_TITLE;
+  }
+}
+
+function setPopoverOpen(open: boolean): void {
+  hudPopover.hidden = !open;
+  sessionHud.classList.toggle('open', open);
+  hudTrigger.setAttribute('aria-expanded', String(open));
+  if (!open && etClient) {
+    term.focus();
+  }
 }
 
 function wsOrigin(): string {
@@ -167,16 +200,52 @@ function showKeyMeta(meta: WebAuthnKeyMeta | null): void {
   keyMeta.textContent = `RP ID: ${meta.rpId} • Credential ID: ${meta.credentialIdB64Url.slice(0, 20)}…`;
 }
 
-async function attachEtClient(client: EtClient): Promise<void> {
+let currentFontSize = DEFAULT_FONT_SIZE;
+
+function applyFontSize(size: number, persist = true): void {
+  const clamped = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, size));
+  currentFontSize = clamped;
+  term.options.fontSize = clamped;
+  btnFontReset.textContent = `${clamped}px`;
+  sendResize();
+  if (persist) {
+    void idbSet(KEY_FONT_SIZE, clamped);
+  }
+}
+
+function updateFullscreenLabel(): void {
+  btnFullscreen.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
+}
+
+async function attachEtClient(client: EtClient, sessionLabel: string): Promise<void> {
   if (etClient) etClient.close();
   etClient = client;
+  activeSessionLabel = sessionLabel;
+  hudSession.textContent = sessionLabel;
   panel.hidden = true;
-  btnDrop.hidden = false;
-  btnReset.hidden = false;
-  await client.connect();
+  sessionHud.hidden = false;
+  setPopoverOpen(false);
+  try {
+    await client.connect();
+  } catch (err) {
+    client.close();
+    if (etClient === client) {
+      etClient = null;
+      detachEtClient();
+    }
+    throw err;
+  }
   fitAddon.fit();
   client.resize(term.cols, term.rows);
   term.focus();
+}
+
+function detachEtClient(): void {
+  activeSessionLabel = '';
+  setPopoverOpen(false);
+  sessionHud.hidden = true;
+  panel.hidden = false;
+  document.title = DEFAULT_TITLE;
 }
 
 function createEtCallbacks(): Pick<
@@ -191,9 +260,7 @@ function createEtCallbacks(): Pick<
     },
     onTerminated: () => {
       etClient = null;
-      btnDrop.hidden = true;
-      btnReset.hidden = true;
-      panel.hidden = false;
+      detachEtClient();
       log(
         'ET session terminated on server; re-authenticate with hardware key to start a new session.'
       );
@@ -261,7 +328,8 @@ async function connectFresh(): Promise<void> {
       passkey,
       ...createEtCallbacks(),
     });
-    await attachEtClient(client);
+    const sessionLabel = `${user}@${target.label || target.id}`;
+    await attachEtClient(client, sessionLabel);
   } catch (err) {
     ssh.close();
     const msg = errorMessage(err);
@@ -271,37 +339,73 @@ async function connectFresh(): Promise<void> {
 }
 
 // Wire up UI controls
-btnSetup.addEventListener('click', () => {
-  panel.hidden = !panel.hidden;
+hudTrigger.addEventListener('click', () => {
+  setPopoverOpen(Boolean(hudPopover.hidden));
 });
 
-btnConnect.addEventListener('click', () => {
-  if (etClient && !etClient.closed) {
-    void etClient.reconnectOnce();
-  } else {
-    panel.hidden = false;
+document.addEventListener('click', (ev) => {
+  if (!hudPopover.hidden && !sessionHud.contains(ev.target as Node)) {
+    setPopoverOpen(false);
   }
+});
+
+const handleMenuShortcut = (ev: KeyboardEvent): boolean => {
+  if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyM' && etClient && !sessionHud.hidden) {
+    ev.preventDefault();
+    setPopoverOpen(Boolean(hudPopover.hidden));
+    return true;
+  }
+  if (ev.key === 'Escape' && !hudPopover.hidden) {
+    ev.preventDefault();
+    setPopoverOpen(false);
+    return true;
+  }
+  return false;
+};
+
+term.attachCustomKeyEventHandler((ev) => {
+  if (ev.type === 'keydown' && handleMenuShortcut(ev)) {
+    return false;
+  }
+  return true;
+});
+
+window.addEventListener('keydown', (ev) => {
+  if (ev.target instanceof HTMLElement && ev.target.closest('.xterm')) return;
+  handleMenuShortcut(ev);
+});
+
+window.addEventListener('online', () => {
+  etClient?.retryNow();
+});
+
+btnFontDec.addEventListener('click', () => applyFontSize(currentFontSize - 1));
+btnFontReset.addEventListener('click', () => applyFontSize(DEFAULT_FONT_SIZE));
+btnFontInc.addEventListener('click', () => applyFontSize(currentFontSize + 1));
+
+btnFullscreen.addEventListener('click', () => {
+  if (document.fullscreenElement) {
+    void document.exitFullscreen().catch(() => {});
+  } else {
+    void document.documentElement.requestFullscreen?.().catch(() => {});
+  }
+  setPopoverOpen(false);
+});
+document.addEventListener('fullscreenchange', () => {
+  updateFullscreenLabel();
+  sendResize();
 });
 
 btnPanelConnect.addEventListener('click', () => {
   void connectFresh();
 });
 
-btnDrop.addEventListener('click', () => {
-  if (etClient) {
-    log('Forcing WebSocket drop to test ET silent recovery…');
-    etClient.dropTransport();
-  }
-});
-
-btnReset.addEventListener('click', () => {
+btnDisconnect.addEventListener('click', () => {
   if (etClient) {
     etClient.close();
     etClient = null;
   }
-  btnDrop.hidden = true;
-  btnReset.hidden = true;
-  panel.hidden = false;
+  detachEtClient();
   setStatus('idle', 'Disconnected ET session');
   log('Disconnected ET session.');
 });
@@ -380,6 +484,12 @@ void (async () => {
   if (savedUser) inputUser.value = savedUser;
   const savedKey = await idbGet<WebAuthnKeyMeta>(KEY_WEBAUTHN);
   if (savedKey) showKeyMeta(savedKey);
+
+  const savedFontSize = await idbGet<number>(KEY_FONT_SIZE);
+  if (typeof savedFontSize === 'number') {
+    applyFontSize(savedFontSize, false);
+  }
+  updateFullscreenLabel();
 
   // Purge any legacy persisted ET session key from IndexedDB
   idbDelete('et_session_state').catch(() => {});

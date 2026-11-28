@@ -23,6 +23,7 @@
               ./public
               ./src
               ./tsconfig.json
+              ./vite.config.ts
             ];
           };
 
@@ -135,12 +136,95 @@ EOF
             fi
           '';
         };
+        dev = pkgs.writeShellApplication {
+          name = "webssh-dev";
+          runtimeInputs = [ pkgs.nodejs_22 ];
+          text = ''
+            host="''${WEBSSH_DEV_HOST:-127.0.0.1}"
+            port="''${WEBSSH_DEV_PORT:-5173}"
+            target_config="''${WEBSSH_TARGET_CONFIG:-}"
+            ssh_target="''${WEBSSH_SSH_TARGET:-}"
+            et_target="''${WEBSSH_ET_TARGET:-}"
+            ws_target="''${WEBSSH_WS_TARGET:-}"
+            extra_args=()
+
+            while [ "$#" -gt 0 ]; do
+              case "$1" in
+                --host)
+                  host="$2"
+                  shift 2
+                  ;;
+                --port)
+                  port="$2"
+                  shift 2
+                  ;;
+                --target-config)
+                  target_config="$2"
+                  shift 2
+                  ;;
+                --ssh-target)
+                  ssh_target="$2"
+                  shift 2
+                  ;;
+                --et-target)
+                  et_target="$2"
+                  shift 2
+                  ;;
+                --ws-target)
+                  ws_target="$2"
+                  shift 2
+                  ;;
+                -h|--help)
+                  cat <<'EOF'
+Usage: webssh-dev [options] [-- extra vite args...]
+
+Starts the Vite dev server with auto-reload and built-in /ws TCP bridge.
+
+Options:
+  --host HOST              Listen host (default: 127.0.0.1, env: WEBSSH_DEV_HOST)
+  --port PORT              Listen port (default: 5173, env: WEBSSH_DEV_PORT)
+  --target-config FILE     websockify-format target config file (env: WEBSSH_TARGET_CONFIG)
+  --ssh-target HOST:PORT   Override localhost-ssh target (default: 127.0.0.1:22, env: WEBSSH_SSH_TARGET)
+  --et-target HOST:PORT    Override localhost-et target (default: 127.0.0.1:2022, env: WEBSSH_ET_TARGET)
+  --ws-target URL          Proxy /ws to an external websockify URL (env: WEBSSH_WS_TARGET)
+  -h, --help               Show this help
+EOF
+                  exit 0
+                  ;;
+                --)
+                  shift
+                  extra_args+=("$@")
+                  break
+                  ;;
+                *)
+                  extra_args+=("$1")
+                  shift
+                  ;;
+              esac
+            done
+
+            if [ ! -x "./node_modules/.bin/vite" ]; then
+              echo "node_modules not found in $(pwd); run 'npm install' first." >&2
+              exit 1
+            fi
+
+            export WEBSSH_DEV_HOST="$host"
+            export WEBSSH_DEV_PORT="$port"
+            [ -n "$target_config" ] && export WEBSSH_TARGET_CONFIG="$target_config"
+            [ -n "$ssh_target" ] && export WEBSSH_SSH_TARGET="$ssh_target"
+            [ -n "$et_target" ] && export WEBSSH_ET_TARGET="$et_target"
+            [ -n "$ws_target" ] && export WEBSSH_WS_TARGET="$ws_target"
+
+            exec ./node_modules/.bin/vite "''${extra_args[@]}"
+          '';
+        };
       in
       {
         packages = {
           default = webssh;
           webssh = webssh;
           standalone = standalone;
+          dev = dev;
         };
 
         apps = {
@@ -152,6 +236,10 @@ EOF
             type = "app";
             program = "${standalone}/bin/webssh-standalone";
           };
+          dev = {
+            type = "app";
+            program = "${dev}/bin/webssh-dev";
+          };
         };
 
         devShells.default = pkgs.mkShell {
@@ -162,6 +250,7 @@ EOF
             pkgs.eternal-terminal
             pkgs.python3Packages.websockify
             standalone
+            dev
           ];
         };
       });

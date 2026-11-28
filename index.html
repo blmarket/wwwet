@@ -6,22 +6,46 @@
   <title>webssh — Direct SSH (WebAuthn) + Eternal Terminal</title>
 </head>
 <body>
-  <header id="topbar">
-    <div class="brand">
-      <span class="dot" id="status-dot"></span>
-      <strong>webssh</strong>
-      <span id="status-text">Idle</span>
-    </div>
-    <div class="actions">
-      <button id="btn-setup" type="button">Hardware Key</button>
-      <button id="btn-connect" type="button" class="primary">Connect</button>
-      <button id="btn-drop" type="button" title="Drop WS to test ET recovery" hidden>Test Drop</button>
-      <button id="btn-reset" type="button" title="Disconnect current ET session" hidden>New Session</button>
-    </div>
-  </header>
-
   <main id="terminal-wrap">
     <div id="terminal"></div>
+
+    <div id="session-hud" class="session-hud" hidden>
+      <button
+        id="hud-trigger"
+        class="hud-trigger"
+        type="button"
+        aria-haspopup="true"
+        aria-expanded="false"
+        title="Session menu (Ctrl+Shift+M)"
+      >
+        <span class="dot" id="status-dot"></span>
+        <span id="hud-pill-text" class="hud-pill-text"></span>
+      </button>
+
+      <div id="hud-popover" class="hud-popover" role="menu" hidden>
+        <div class="hud-meta">
+          <div id="hud-session" class="hud-session"></div>
+          <div id="status-text" class="hud-status">Idle</div>
+        </div>
+
+        <div class="hud-divider"></div>
+
+        <div class="hud-row">
+          <span class="hud-row-label">Font</span>
+          <div class="hud-font-controls">
+            <button id="btn-font-dec" type="button" title="Decrease font size">A−</button>
+            <button id="btn-font-reset" type="button" class="hud-font-val" title="Reset font size">14px</button>
+            <button id="btn-font-inc" type="button" title="Increase font size">A+</button>
+          </div>
+        </div>
+
+        <button id="btn-fullscreen" type="button" class="hud-item">Fullscreen</button>
+
+        <div class="hud-divider"></div>
+
+        <button id="btn-disconnect" type="button" class="hud-item danger">Disconnect</button>
+      </div>
+    </div>
 
     <section id="panel" class="panel">
       <h1>Direct SSH + Eternal Terminal</h1>
