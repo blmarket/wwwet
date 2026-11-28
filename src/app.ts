@@ -22,6 +22,7 @@ const KEY_FONT_SIZE = 'terminal_font_size';
 const DEFAULT_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 28;
+const TERMINAL_FONT_FAMILY = "'Fira Code', monospace";
 const DEFAULT_TITLE = document.title;
 
 interface TargetConfig {
@@ -129,8 +130,8 @@ function wsUrlForToken(wsPath: string, token: string): string {
 
 // Initialize xterm.js
 const term = new Terminal({
-  fontFamily: "'Fira Code', monospace",
-  fontSize: 14,
+  fontFamily: TERMINAL_FONT_FAMILY,
+  fontSize: DEFAULT_FONT_SIZE,
   cursorBlink: true,
   allowProposedApi: true,
   theme: {
@@ -211,6 +212,16 @@ function applyFontSize(size: number, persist = true): void {
   if (persist) {
     void idbSet(KEY_FONT_SIZE, clamped);
   }
+}
+
+function refreshTerminalFont(): void {
+  // Force xterm.js to re-measure character metrics and clear cached glyphs once
+  // Fira Code finishes loading (prevents fallback monospace in cold-started PWAs).
+  term.options.fontFamily = 'monospace';
+  term.options.fontFamily = TERMINAL_FONT_FAMILY;
+  term.clearTextureAtlas();
+  sendResize();
+  term.refresh(0, Math.max(0, term.rows - 1));
 }
 
 function updateFullscreenLabel(): void {
@@ -349,32 +360,6 @@ document.addEventListener('click', (ev) => {
   }
 });
 
-const handleMenuShortcut = (ev: KeyboardEvent): boolean => {
-  if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyM' && etClient && !sessionHud.hidden) {
-    ev.preventDefault();
-    setPopoverOpen(Boolean(hudPopover.hidden));
-    return true;
-  }
-  if (ev.key === 'Escape' && !hudPopover.hidden) {
-    ev.preventDefault();
-    setPopoverOpen(false);
-    return true;
-  }
-  return false;
-};
-
-term.attachCustomKeyEventHandler((ev) => {
-  if (ev.type === 'keydown' && handleMenuShortcut(ev)) {
-    return false;
-  }
-  return true;
-});
-
-window.addEventListener('keydown', (ev) => {
-  if (ev.target instanceof HTMLElement && ev.target.closest('.xterm')) return;
-  handleMenuShortcut(ev);
-});
-
 window.addEventListener('online', () => {
   etClient?.retryNow();
 });
@@ -488,6 +473,18 @@ void (async () => {
   const savedFontSize = await idbGet<number>(KEY_FONT_SIZE);
   if (typeof savedFontSize === 'number') {
     applyFontSize(savedFontSize, false);
+  }
+  if ('fonts' in document) {
+    const loadFonts = Promise.allSettled([
+      document.fonts.load(`400 ${currentFontSize}px 'Fira Code'`),
+      document.fonts.load(`700 ${currentFontSize}px 'Fira Code'`),
+    ]);
+    void loadFonts.then(() => {
+      refreshTerminalFont();
+    });
+    document.fonts.addEventListener('loadingdone', () => {
+      refreshTerminalFont();
+    });
   }
   updateFullscreenLabel();
 
