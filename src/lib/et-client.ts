@@ -1,9 +1,4 @@
-import {
-  SECRETBOX_KEYBYTES,
-  SECRETBOX_NONCEBYTES,
-  secretboxEasy,
-  secretboxOpenEasy,
-} from './nacl-secretbox.ts';
+import { xsalsa20poly1305 } from '@noble/ciphers/salsa.js';
 import {
   ET_PROTOCOL_VERSION,
   EtPacketType,
@@ -22,6 +17,8 @@ import {
   encodeTerminalInfo,
 } from './et-proto.ts';
 
+const SECRETBOX_KEYBYTES = 32;
+const SECRETBOX_NONCEBYTES = 24;
 const CLIENT_SERVER_NONCE_MSB = 0;
 const SERVER_CLIENT_NONCE_MSB = 1;
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
@@ -137,14 +134,16 @@ export class EtCryptoHandler {
 
   encrypt(plain: Uint8Array): Uint8Array<ArrayBuffer> {
     this.incrementNonce();
-    return secretboxEasy(plain, this.nonce, this.key);
+    return xsalsa20poly1305(this.key, this.nonce).encrypt(plain);
   }
 
   decrypt(cipher: Uint8Array): Uint8Array<ArrayBuffer> {
     this.incrementNonce();
-    const plain = secretboxOpenEasy(cipher, this.nonce, this.key);
-    if (!plain) throw new Error('ET decrypt failed (key/nonce mismatch)');
-    return plain;
+    try {
+      return xsalsa20poly1305(this.key, this.nonce).decrypt(cipher);
+    } catch {
+      throw new Error('ET decrypt failed (key/nonce mismatch)');
+    }
   }
 }
 

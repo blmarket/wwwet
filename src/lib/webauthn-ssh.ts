@@ -1,4 +1,4 @@
-import { decode as decodeCbor, decodeFirst as decodeCborFirst } from './cbor.ts';
+import { decode as decodeCbor, decodeFirst as decodeCborFirst } from 'cborg';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -217,9 +217,9 @@ export function buildWebAuthnSshSignature({
 export function parseWebAuthnRegistrationP256(
   attestationObjectBuf: BinaryInput
 ): ParsedWebAuthnRegistration {
-  const attObj = decodeCbor(toU8(attestationObjectBuf));
+  const attObj: unknown = decodeCbor(toU8(attestationObjectBuf), { useMaps: true });
   if (!(attObj instanceof Map)) throw new Error('Invalid attestationObject');
-  const authData = attObj.get('authData');
+  const authData: unknown = attObj.get('authData');
   if (!(authData instanceof Uint8Array) || authData.length < 55) {
     throw new Error('Invalid authData in attestationObject');
   }
@@ -229,7 +229,10 @@ export function parseWebAuthnRegistrationP256(
   const dv = new DataView(authData.buffer, authData.byteOffset, authData.byteLength);
   const credIdLen = dv.getUint16(53, false);
   const credentialId = authData.slice(55, 55 + credIdLen);
-  const { value: coseKey } = decodeCborFirst(authData, 55 + credIdLen);
+  const [coseKey] = decodeCborFirst(authData.subarray(55 + credIdLen), { useMaps: true }) as [
+    unknown,
+    Uint8Array,
+  ];
 
   if (!(coseKey instanceof Map)) throw new Error('Invalid COSE key');
   const kty = coseKey.get(1);

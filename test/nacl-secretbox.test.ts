@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  secretboxEasy,
-  secretboxOpenEasy,
-} from '../src/lib/nacl-secretbox.ts';
+import { xsalsa20poly1305 } from '@noble/ciphers/salsa.js';
+import { encode as encodeCbor } from 'cborg';
+import { EtCryptoHandler } from '../src/lib/et-client.ts';
+import { parseWebAuthnRegistrationP256 } from '../src/lib/webauthn-ssh.ts';
 
 function hexToU8(hex: string): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(hex.length / 2);
@@ -24,15 +24,15 @@ test('XSalsa20-Poly1305 matches official NaCl secretbox test vector', () => {
   );
   const nonce = hexToU8('69696ee955b62b73cd62bda875fc73d68219e0036b7a0b37');
   const message = hexToU8(
-    'be075fc53c81f2d5cf141316ebe0b0eb' +
-      'e52328529699184805060b8809070118' +
-      'd5e5f5843f589119d2335449b17497e3' +
-      'f55699596566f06b9999b5687a52778d' +
-      'e37e3c32528f0d8843f1184c96150000' +
-      '9c68295246f6a3772e042595111044d6' +
-      '5275494a183f3e211e8724e4b52d6352' +
-      '058c383d5898971a99993525271a036c' +
-      '271439'
+    'be075fc53c81f2d5cf141316ebeb0c7b' +
+      '5228c52a4c62cbd44b66849b64244ffc' +
+      'e5ecbaaf33bd751a1ac728d45e6c6129' +
+      '6cdc3c01233561f41db66cce314adb31' +
+      '0e3be8250c46f06dceea3a7fa1348057' +
+      'e2f6556ad6b1318a024a838f21af1fde' +
+      '048977eb48f59ffd4924ca1c60902e52' +
+      'f0a089bc76897040e082f93776384864' +
+      '5e0705'
   );
   const expectedBox = hexToU8(
     'f3ffc7703f9400e52a7dfb4b3d3305d9' +
@@ -47,37 +47,58 @@ test('XSalsa20-Poly1305 matches official NaCl secretbox test vector', () => {
       'e355a5'
   );
 
-  // Verify roundtrip + tamper detection directly
-  const boxed = secretboxEasy(message, nonce, key);
-  const opened = secretboxOpenEasy(boxed, nonce, key);
-  assert.deepEqual(opened, message);
+  const boxed = xsalsa20poly1305(key, nonce).encrypt(message);
+  assert.deepEqual(boxed, expectedBox);
+  assert.deepEqual(xsalsa20poly1305(key, nonce).decrypt(boxed), message);
 
-  // Tamper with a byte -> must return null
+  // Tamper with a byte -> must throw
   const tampered = new Uint8Array(boxed);
   tampered[20] ^= 0x01;
-  assert.equal(secretboxOpenEasy(tampered, nonce, key), null);
+  assert.throws(() => xsalsa20poly1305(key, nonce).decrypt(tampered));
 
-  // Official NaCl test vector with exact NaCl message:
-  const naclMsg = hexToU8(
-    'be075fc53c81f2d5cf141316ebe0b0eb' +
-      'e52328529699184805060b8809070118' +
-      'd5e5f5843f589119d2335449b17497e3' +
-      'f55699596566f06b9999b5687a52778d' +
-      'e37e3c32528f0d8843f1184c96150000' +
-      '9c68295246f6a3772e042595111044d6' +
-      '5275494a183f3e211e8724e4b52d6352' +
-      '058c383d5898971a99993525271a036c' +
-      '271439'
-  );
-  // Check empty message & multi-block messages
+  // EtCryptoHandler roundtrip across sizes + tamper rejection
+  const writer = new EtCryptoHandler(key, 0);
+  const reader = new EtCryptoHandler(key, 0);
   for (const len of [0, 1, 15, 16, 31, 32, 33, 63, 64, 65, 200, 1024]) {
     const plain = new Uint8Array(len);
     for (let i = 0; i < len; i++) plain[i] = (i * 37) & 0xff;
-    const c = secretboxEasy(plain, nonce, key);
+    const c = writer.encrypt(plain);
     assert.equal(c.length, len + 16);
-    const p = secretboxOpenEasy(c, nonce, key);
-    assert.ok(p !== null);
+    const p = reader.decrypt(c);
     assert.equal(u8ToHex(p), u8ToHex(plain));
   }
-  assert.ok(expectedBox.length === naclMsg.length + 16);
+  const bad = writer.encrypt(new Uint8Array([1, 2, 3]));
+  bad[0] ^= 0xff;
+  assert.throws(() => reader.decrypt(bad), /ET decrypt failed/);
+});
+
+test('parseWebAuthnRegistrationP256 decodes CBOR attestationObject with trailing extensions', () => {
+  const credentialId = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]);
+  const x = new Uint8Array(32).fill(0x11);
+  const y = new Uint8Array(32).fill(0x22);
+  const coseKey = new Map<number, unknown>([
+    [1, 2],
+    [3, -7],
+    [-1, 1],
+    [-2, x],
+    [-3, y],
+  ]);
+  const coseBytes = encodeCbor(coseKey);
+  const extBytes = encodeCbor({ credProps: { rk: true } });
+
+  const authData = new Uint8Array(55 + credentialId.length + coseBytes.length + extBytes.length);
+  authData[32] = 0x40 | 0x80 | 0x01; // AT + ED + UP
+  new DataView(authData.buffer).setUint16(53, credentialId.length, false);
+  authData.set(credentialId, 55);
+  authData.set(coseBytes, 55 + credentialId.length);
+  authData.set(extBytes, 55 + credentialId.length + coseBytes.length);
+
+  const attestationObject = encodeCbor({ fmt: 'none', attStmt: {}, authData });
+  const parsed = parseWebAuthnRegistrationP256(attestationObject);
+
+  assert.deepEqual(parsed.credentialId, credentialId);
+  assert.equal(parsed.qBytes.length, 65);
+  assert.equal(parsed.qBytes[0], 0x04);
+  assert.deepEqual(parsed.qBytes.subarray(1, 33), x);
+  assert.deepEqual(parsed.qBytes.subarray(33, 65), y);
 });
