@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { xsalsa20poly1305 } from '@noble/ciphers/salsa.js';
+import { p256 } from '@noble/curves/nist.js';
 import { encode as encodeCbor } from 'cborg';
 import { EtCryptoHandler } from '../src/lib/et-client.ts';
-import { parseWebAuthnRegistrationP256 } from '../src/lib/webauthn-ssh.ts';
+import {
+  parseDerEcdsaSignature,
+  parseWebAuthnRegistrationP256,
+} from '../src/lib/webauthn-ssh.ts';
 
 function hexToU8(hex: string): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(hex.length / 2);
@@ -101,4 +105,21 @@ test('parseWebAuthnRegistrationP256 decodes CBOR attestationObject with trailing
   assert.equal(parsed.qBytes[0], 0x04);
   assert.deepEqual(parsed.qBytes.subarray(1, 33), x);
   assert.deepEqual(parsed.qBytes.subarray(33, 65), y);
+});
+
+test('parseDerEcdsaSignature parses valid DER and rejects malformed DER', () => {
+  const sk = p256.utils.randomSecretKey();
+  const der = p256.sign(new Uint8Array(32).fill(0x42), sk, { format: 'der' });
+  const { r, s } = parseDerEcdsaSignature(der);
+  assert.equal(r.length, 32);
+  assert.equal(s.length, 32);
+
+  // Trailing garbage must be rejected
+  const withTrailing = new Uint8Array(der.length + 1);
+  withTrailing.set(der, 0);
+  withTrailing[der.length] = 0x00;
+  assert.throws(() => parseDerEcdsaSignature(withTrailing));
+
+  // Truncated DER must be rejected
+  assert.throws(() => parseDerEcdsaSignature(der.subarray(0, der.length - 2)));
 });

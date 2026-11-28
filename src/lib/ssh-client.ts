@@ -1,11 +1,12 @@
+import { concatBytes } from '@noble/ciphers/utils.js';
 import {
-  concatBytes,
   sshString,
   sshUint32,
   sshMpint,
   u8ToB64,
   type SshPublicKeySigner,
 } from './webauthn-ssh.ts';
+import { WsByteStream, openWebSocket } from './ws-stream.ts';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -123,106 +124,6 @@ class SshReader {
   readString(): string {
     return decoder.decode(this.readStringBytes());
   }
-}
-
-class WsByteStream {
-  private readonly ws: WebSocket;
-  private buf: Uint8Array<ArrayBuffer> = new Uint8Array(0);
-  closed = false;
-  closeReason = '';
-  private waiters: Array<() => void> = [];
-
-  constructor(ws: WebSocket) {
-    this.ws = ws;
-    ws.binaryType = 'arraybuffer';
-    ws.addEventListener('message', (ev: MessageEvent) => {
-      let chunk: Uint8Array<ArrayBuffer>;
-      if (ev.data instanceof ArrayBuffer) {
-        chunk = new Uint8Array(ev.data);
-      } else if (ArrayBuffer.isView(ev.data)) {
-        chunk = new Uint8Array(ev.data.buffer as ArrayBuffer, ev.data.byteOffset, ev.data.byteLength);
-      } else {
-        chunk = encoder.encode(String(ev.data));
-      }
-      this.buf = concatBytes(this.buf, chunk);
-      this._notify();
-    });
-    ws.addEventListener('close', (ev: CloseEvent) => {
-      this.closed = true;
-      this.closeReason = ev.reason || `code ${ev.code}`;
-      this._notify();
-    });
-    ws.addEventListener('error', () => {
-      this.closed = true;
-      this.closeReason = 'WebSocket error';
-      this._notify();
-    });
-  }
-
-  private _notify(): void {
-    const list = this.waiters;
-    this.waiters = [];
-    for (const fn of list) fn();
-  }
-
-  async readExact(n: number): Promise<Uint8Array<ArrayBuffer>> {
-    while (this.buf.length < n) {
-      if (this.closed) {
-        throw new Error(`SSH transport closed (${this.closeReason})`);
-      }
-      await new Promise<void>((resolve) => this.waiters.push(resolve));
-    }
-    const out = this.buf.slice(0, n);
-    this.buf = this.buf.subarray(n);
-    return out;
-  }
-
-  async readLine(): Promise<string> {
-    while (true) {
-      const idx = this.buf.indexOf(0x0a);
-      if (idx !== -1) {
-        const line = this.buf.slice(0, idx + 1);
-        this.buf = this.buf.subarray(idx + 1);
-        return decoder.decode(line).replace(/\r?\n$/, '');
-      }
-      if (this.closed) throw new Error(`SSH transport closed reading banner (${this.closeReason})`);
-      await new Promise<void>((resolve) => this.waiters.push(resolve));
-    }
-  }
-
-  send(bytes: Uint8Array<ArrayBuffer>): void {
-    if (this.closed || this.ws.readyState !== 1) {
-      throw new Error('SSH transport not open');
-    }
-    this.ws.send(bytes);
-  }
-
-  close(): void {
-    if (!this.closed) {
-      try {
-        this.ws.close(1000, 'ssh close');
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
-function openWebSocket(url: string, WebSocketImpl: typeof WebSocket = globalThis.WebSocket): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocketImpl(url);
-    ws.binaryType = 'arraybuffer';
-    const onOpen = () => {
-      ws.removeEventListener('error', onError);
-      resolve(ws);
-    };
-    const onError = () => {
-      ws.removeEventListener('open', onOpen);
-      reject(new Error(`Failed to connect WebSocket to ${url}`));
-    };
-    ws.addEventListener('open', onOpen, { once: true });
-    ws.addEventListener('error', onError, { once: true });
-  });
 }
 
 function incrementGcmIv(iv: Uint8Array): void {
@@ -343,6 +244,10 @@ export class SshClient {
     return this.stream;
   }
 
+  private _sendRaw(stream: WsByteStream, bytes: Uint8Array<ArrayBuffer>): void {
+    if (!stream.send(bytes)) throw new Error('SSH transport not open');
+  }
+
   private async _sendPacket(payload: Uint8Array<ArrayBuffer>): Promise<void> {
     const stream = this._requireStream();
     if (!this.encrypted) {
@@ -352,7 +257,7 @@ export class SshClient {
       const packetLen = 1 + payload.length + padLen;
       const padding = crypto.getRandomValues(new Uint8Array(padLen));
       const frame = concatBytes(sshUint32(packetLen), new Uint8Array([padLen]), payload, padding);
-      stream.send(frame);
+      this._sendRaw(stream, frame);
       return;
     }
 
@@ -377,7 +282,7 @@ export class SshClient {
         plaintext
       )
     );
-    stream.send(concatBytes(aad, ciphertextAndTag));
+    this._sendRaw(stream, concatBytes(aad, ciphertextAndTag));
   }
 
   private async _readRawPacket(): Promise<Uint8Array<ArrayBuffer>> {
@@ -454,7 +359,7 @@ export class SshClient {
     this.stream = new WsByteStream(ws);
 
     // 1. Version exchange
-    this.stream.send(encoder.encode(`${CLIENT_VERSION}\r\n`));
+    this._sendRaw(this.stream, encoder.encode(`${CLIENT_VERSION}\r\n`));
     let serverVersion = '';
     while (true) {
       const line = await this.stream.readLine();
@@ -744,7 +649,7 @@ export class SshClient {
 
   close(): void {
     if (this.stream) {
-      this.stream.close();
+      this.stream.close('ssh close');
       this.stream = null;
     }
   }

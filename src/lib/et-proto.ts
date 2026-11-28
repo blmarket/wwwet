@@ -1,5 +1,7 @@
 // Minimal Protobuf wire encoder/decoder for EternalTerminal's ET.proto & ETerminal.proto.
 
+import { concatBytes } from '@noble/ciphers/utils.js';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -59,18 +61,6 @@ function readVarint(buf: Uint8Array, offset: number): { value: number; offset: n
     shift += 7n;
   }
   throw new Error('Truncated varint');
-}
-
-function concatChunks(chunks: Uint8Array[]): Uint8Array<ArrayBuffer> {
-  let total = 0;
-  for (const c of chunks) total += c.length;
-  const out = new Uint8Array(total);
-  let pos = 0;
-  for (const c of chunks) {
-    out.set(c, pos);
-    pos += c.length;
-  }
-  return out;
 }
 
 function writeVarintField(chunks: Uint8Array[], fieldNum: number, val: number): void {
@@ -134,7 +124,7 @@ export function encodeConnectRequest({
   const chunks: Uint8Array[] = [];
   if (clientId !== undefined) writeStringField(chunks, 1, clientId);
   if (version !== undefined) writeVarintField(chunks, 2, version);
-  return concatChunks(chunks);
+  return concatBytes(...chunks);
 }
 
 export function decodeConnectResponse(buf: Uint8Array): ConnectResponse {
@@ -149,7 +139,7 @@ export function decodeConnectResponse(buf: Uint8Array): ConnectResponse {
 export function encodeSequenceHeader(sequenceNumber: number): Uint8Array<ArrayBuffer> {
   const chunks: Uint8Array[] = [];
   writeVarintField(chunks, 1, sequenceNumber);
-  return concatChunks(chunks);
+  return concatBytes(...chunks);
 }
 
 export function decodeSequenceHeader(buf: Uint8Array): { sequenceNumber: number } {
@@ -165,7 +155,7 @@ export function encodeCatchupBuffer(buffers: Uint8Array[]): Uint8Array<ArrayBuff
   for (const b of buffers) {
     writeBytesField(chunks, 1, b);
   }
-  return concatChunks(chunks);
+  return concatBytes(...chunks);
 }
 
 export function decodeCatchupBuffer(buf: Uint8Array): { buffers: Uint8Array<ArrayBuffer>[] } {
@@ -181,7 +171,7 @@ export function encodeInitialPayload({
 }: { jumphost?: boolean } = {}): Uint8Array<ArrayBuffer> {
   const chunks: Uint8Array[] = [];
   writeVarintField(chunks, 1, jumphost ? 1 : 0);
-  return concatChunks(chunks);
+  return concatBytes(...chunks);
 }
 
 export function decodeInitialResponse(buf: Uint8Array): { error: string } {
@@ -195,7 +185,7 @@ export function decodeInitialResponse(buf: Uint8Array): { error: string } {
 export function encodeTerminalBuffer(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   const chunks: Uint8Array[] = [];
   writeBytesField(chunks, 1, bytes);
-  return concatChunks(chunks);
+  return concatBytes(...chunks);
 }
 
 export function decodeTerminalBuffer(buf: Uint8Array): { buffer: Uint8Array<ArrayBuffer> } {
@@ -227,5 +217,5 @@ export function encodeTerminalInfo({
   if (column !== undefined) writeVarintField(chunks, 3, column);
   if (width !== undefined) writeVarintField(chunks, 4, width);
   if (height !== undefined) writeVarintField(chunks, 5, height);
-  return concatChunks(chunks);
+  return concatBytes(...chunks);
 }

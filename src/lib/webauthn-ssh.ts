@@ -1,3 +1,5 @@
+import { concatBytes } from '@noble/ciphers/utils.js';
+import { p256 } from '@noble/curves/nist.js';
 import { decode as decodeCbor, decodeFirst as decodeCborFirst } from 'cborg';
 
 const encoder = new TextEncoder();
@@ -96,18 +98,6 @@ export function sshMpint(rawBytes: Uint8Array): Uint8Array<ArrayBuffer> {
   return sshString(slice);
 }
 
-export function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
-  let total = 0;
-  for (const p of parts) total += p.length;
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const p of parts) {
-    out.set(p, offset);
-    offset += p.length;
-  }
-  return out;
-}
-
 /**
  * Parse ASN.1 DER-encoded ECDSA signature (SEQUENCE { INTEGER r, INTEGER s })
  * into raw r and s big-endian byte arrays.
@@ -116,24 +106,11 @@ export function parseDerEcdsaSignature(der: BinaryInput): {
   r: Uint8Array<ArrayBuffer>;
   s: Uint8Array<ArrayBuffer>;
 } {
-  const u8 = toU8(der);
-  let pos = 0;
-  if (u8[pos++] !== 0x30) throw new Error('Invalid DER ECDSA signature: expected SEQUENCE');
-  let seqLen = u8[pos++];
-  if (seqLen & 0x80) {
-    const nBytes = seqLen & 0x7f;
-    seqLen = 0;
-    for (let i = 0; i < nBytes; i++) seqLen = (seqLen << 8) | u8[pos++];
-  }
-  if (u8[pos++] !== 0x02) throw new Error('Invalid DER ECDSA signature: expected INTEGER r');
-  const rLen = u8[pos++];
-  const r = u8.slice(pos, pos + rLen);
-  pos += rLen;
-
-  if (u8[pos++] !== 0x02) throw new Error('Invalid DER ECDSA signature: expected INTEGER s');
-  const sLen = u8[pos++];
-  const s = u8.slice(pos, pos + sLen);
-  return { r, s };
+  const compact = p256.Signature.fromBytes(toU8(der), 'der').toBytes('compact');
+  return {
+    r: new Uint8Array(compact.subarray(0, 32)),
+    s: new Uint8Array(compact.subarray(32, 64)),
+  };
 }
 
 /**

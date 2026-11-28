@@ -1,4 +1,6 @@
 import { xsalsa20poly1305 } from '@noble/ciphers/salsa.js';
+import { concatBytes } from '@noble/ciphers/utils.js';
+import { WsByteStream, openWebSocket } from './ws-stream.ts';
 import {
   ET_PROTOCOL_VERSION,
   EtPacketType,
@@ -22,15 +24,6 @@ const SECRETBOX_NONCEBYTES = 24;
 const CLIENT_SERVER_NONCE_MSB = 0;
 const SERVER_CLIENT_NONCE_MSB = 1;
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
-
-function concatU8(a: Uint8Array<ArrayBuffer>, b: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
-  if (a.length === 0) return b;
-  if (b.length === 0) return a;
-  const out = new Uint8Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
-}
 
 function writeInt64LE(n: number): Uint8Array<ArrayBuffer> {
   const buf = new Uint8Array(8);
@@ -148,95 +141,6 @@ export class EtCryptoHandler {
 }
 
 /**
- * Async byte stream reader over a WebSocket (works with browser WebSocket and Node WebSocket).
- */
-class WsByteStream {
-  private readonly ws: WebSocket;
-  private buf: Uint8Array<ArrayBuffer> = new Uint8Array(0);
-  closed = false;
-  closeReason = '';
-  private waiters: Array<() => void> = [];
-
-  constructor(ws: WebSocket) {
-    this.ws = ws;
-    ws.binaryType = 'arraybuffer';
-    ws.addEventListener('message', (ev: MessageEvent) => {
-      let chunk: Uint8Array<ArrayBuffer>;
-      if (ev.data instanceof ArrayBuffer) {
-        chunk = new Uint8Array(ev.data);
-      } else if (ArrayBuffer.isView(ev.data)) {
-        chunk = new Uint8Array(ev.data.buffer as ArrayBuffer, ev.data.byteOffset, ev.data.byteLength);
-      } else {
-        chunk = new TextEncoder().encode(String(ev.data));
-      }
-      this.buf = concatU8(this.buf, chunk);
-      this._notify();
-    });
-    ws.addEventListener('close', (ev: CloseEvent) => {
-      this.closed = true;
-      this.closeReason = ev.reason || `code ${ev.code}`;
-      this._notify();
-    });
-    ws.addEventListener('error', () => {
-      this.closed = true;
-      this.closeReason = 'WebSocket error';
-      this._notify();
-    });
-  }
-
-  private _notify(): void {
-    const list = this.waiters;
-    this.waiters = [];
-    for (const fn of list) fn();
-  }
-
-  async readExact(n: number): Promise<Uint8Array<ArrayBuffer>> {
-    while (this.buf.length < n) {
-      if (this.closed) {
-        throw new Error(`WebSocket closed while reading ${n} bytes (${this.closeReason})`);
-      }
-      await new Promise<void>((resolve) => this.waiters.push(resolve));
-    }
-    const out = this.buf.slice(0, n);
-    this.buf = this.buf.subarray(n);
-    return out;
-  }
-
-  send(bytes: Uint8Array<ArrayBuffer>): boolean {
-    if (this.closed || this.ws.readyState !== 1) return false;
-    this.ws.send(bytes);
-    return true;
-  }
-
-  close(): void {
-    if (!this.closed) {
-      try {
-        this.ws.close(1000, 'client close');
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
-function openWebSocket(url: string, WebSocketImpl: typeof WebSocket = globalThis.WebSocket): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocketImpl(url);
-    ws.binaryType = 'arraybuffer';
-    const onOpen = () => {
-      ws.removeEventListener('error', onError);
-      resolve(ws);
-    };
-    const onError = () => {
-      ws.removeEventListener('open', onOpen);
-      reject(new Error(`Failed to connect WebSocket to ${url}`));
-    };
-    ws.addEventListener('open', onOpen, { once: true });
-    ws.addEventListener('error', onError, { once: true });
-  });
-}
-
-/**
  * Eternal Terminal v6 client over WebSocket (/ws/et -> etserver:2022).
  *
  * Implements:
@@ -337,7 +241,7 @@ export class EtClient {
   }
 
   private async _writeProto(stream: WsByteStream, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
-    const frame = concatU8(writeInt64LE(bytes.length), bytes);
+    const frame = concatBytes(writeInt64LE(bytes.length), bytes);
     if (!stream.send(frame)) throw new Error('Failed to send proto');
   }
 
@@ -380,7 +284,7 @@ export class EtClient {
       return false;
     }
     const serialized = this._serializeAndEncryptPacket(headerByte, payloadBytes);
-    const frame = concatU8(writeUint32BE(serialized.length), serialized);
+    const frame = concatBytes(writeUint32BE(serialized.length), serialized);
     return this.stream.send(frame);
   }
 
