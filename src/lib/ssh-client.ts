@@ -4,7 +4,8 @@ import {
   sshUint32,
   sshMpint,
   u8ToB64,
-} from './webauthn-ssh.js';
+  type SshPublicKeySigner,
+} from './webauthn-ssh.ts';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -38,72 +39,115 @@ const SSH_MSG = {
   CHANNEL_REQUEST: 98,
   CHANNEL_SUCCESS: 99,
   CHANNEL_FAILURE: 100,
-};
+} as const;
 
 const CLIENT_VERSION = 'SSH-2.0-webssh_0.1';
 
+export interface SshClientOptions {
+  wsUrl: string;
+  WebSocketImpl?: typeof WebSocket;
+  onStatus?: (state: string, msg: string) => void;
+}
+
+export interface HostKeyInfo {
+  fingerprint: string;
+  hostKeyBlob: Uint8Array<ArrayBuffer>;
+}
+
+export interface SshConnectOptions {
+  expectedHostKeyFingerprint?: string;
+  onHostKey?: (info: HostKeyInfo) => boolean | Promise<boolean>;
+}
+
+export interface SshConnectResult {
+  fingerprint: string;
+  serverVersion: string;
+}
+
+export interface SshExecResult {
+  stdout: string;
+  stderr: string;
+  exitStatus: number | null;
+}
+
+export interface BootstrapEtOptions {
+  etTerminalPath?: string;
+  serverFifo?: string;
+  term?: string;
+  verbose?: number;
+}
+
+export interface BootstrapEtResult {
+  clientId: string;
+  passkey: string;
+}
+
 class SshReader {
-  constructor(buf) {
+  private readonly buf: Uint8Array<ArrayBuffer>;
+  private readonly dv: DataView;
+  private offset = 0;
+
+  constructor(buf: Uint8Array<ArrayBuffer>) {
     this.buf = buf;
     this.dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-    this.offset = 0;
   }
 
-  readByte() {
+  readByte(): number {
     if (this.offset >= this.buf.length) throw new Error('SSH readByte EOF');
     return this.buf[this.offset++];
   }
 
-  readBool() {
+  readBool(): boolean {
     return this.readByte() !== 0;
   }
 
-  readUint32() {
+  readUint32(): number {
     if (this.offset + 4 > this.buf.length) throw new Error('SSH readUint32 EOF');
     const v = this.dv.getUint32(this.offset, false);
     this.offset += 4;
     return v;
   }
 
-  readBytes(n) {
+  readBytes(n: number): Uint8Array<ArrayBuffer> {
     if (this.offset + n > this.buf.length) throw new Error('SSH readBytes EOF');
     const out = this.buf.slice(this.offset, this.offset + n);
     this.offset += n;
     return out;
   }
 
-  readStringBytes() {
+  readStringBytes(): Uint8Array<ArrayBuffer> {
     const len = this.readUint32();
     return this.readBytes(len);
   }
 
-  readString() {
+  readString(): string {
     return decoder.decode(this.readStringBytes());
   }
 }
 
 class WsByteStream {
-  constructor(ws) {
-    this.ws = ws;
-    this.buf = new Uint8Array(0);
-    this.closed = false;
-    this.closeReason = '';
-    this.waiters = [];
+  private readonly ws: WebSocket;
+  private buf: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+  closed = false;
+  closeReason = '';
+  private waiters: Array<() => void> = [];
 
+  constructor(ws: WebSocket) {
+    this.ws = ws;
     ws.binaryType = 'arraybuffer';
-    ws.addEventListener('message', (ev) => {
-      let chunk;
+    ws.addEventListener('message', (ev: MessageEvent) => {
+      let chunk: Uint8Array<ArrayBuffer>;
       if (ev.data instanceof ArrayBuffer) {
         chunk = new Uint8Array(ev.data);
       } else if (ArrayBuffer.isView(ev.data)) {
-        chunk = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+        chunk = new Uint8Array(ev.data.buffer as ArrayBuffer, ev.data.byteOffset, ev.data.byteLength);
       } else {
         chunk = encoder.encode(String(ev.data));
       }
       this.buf = concatBytes(this.buf, chunk);
       this._notify();
     });
-    ws.addEventListener('close', (ev) => {
+    ws.addEventListener('close', (ev: CloseEvent) => {
       this.closed = true;
       this.closeReason = ev.reason || `code ${ev.code}`;
       this._notify();
@@ -115,25 +159,25 @@ class WsByteStream {
     });
   }
 
-  _notify() {
+  private _notify(): void {
     const list = this.waiters;
     this.waiters = [];
     for (const fn of list) fn();
   }
 
-  async readExact(n) {
+  async readExact(n: number): Promise<Uint8Array<ArrayBuffer>> {
     while (this.buf.length < n) {
       if (this.closed) {
         throw new Error(`SSH transport closed (${this.closeReason})`);
       }
-      await new Promise((resolve) => this.waiters.push(resolve));
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
     }
     const out = this.buf.slice(0, n);
     this.buf = this.buf.subarray(n);
     return out;
   }
 
-  async readLine() {
+  async readLine(): Promise<string> {
     while (true) {
       const idx = this.buf.indexOf(0x0a);
       if (idx !== -1) {
@@ -142,18 +186,18 @@ class WsByteStream {
         return decoder.decode(line).replace(/\r?\n$/, '');
       }
       if (this.closed) throw new Error(`SSH transport closed reading banner (${this.closeReason})`);
-      await new Promise((resolve) => this.waiters.push(resolve));
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
     }
   }
 
-  send(bytes) {
+  send(bytes: Uint8Array<ArrayBuffer>): void {
     if (this.closed || this.ws.readyState !== 1) {
       throw new Error('SSH transport not open');
     }
     this.ws.send(bytes);
   }
 
-  close() {
+  close(): void {
     if (!this.closed) {
       try {
         this.ws.close(1000, 'ssh close');
@@ -164,7 +208,7 @@ class WsByteStream {
   }
 }
 
-function openWebSocket(url, WebSocketImpl = globalThis.WebSocket) {
+function openWebSocket(url: string, WebSocketImpl: typeof WebSocket = globalThis.WebSocket): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocketImpl(url);
     ws.binaryType = 'arraybuffer';
@@ -181,7 +225,7 @@ function openWebSocket(url, WebSocketImpl = globalThis.WebSocket) {
   });
 }
 
-function incrementGcmIv(iv) {
+function incrementGcmIv(iv: Uint8Array): void {
   // RFC 5647: increment 64-bit big-endian invocation counter in bytes [4..11]
   for (let i = 11; i >= 4; i--) {
     iv[i] = (iv[i] + 1) & 0xff;
@@ -189,16 +233,18 @@ function incrementGcmIv(iv) {
   }
 }
 
-async function sha256(bytes) {
+async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 }
 
-export async function formatHostKeyFingerprint(hostKeyBlob) {
+export async function formatHostKeyFingerprint(
+  hostKeyBlob: Uint8Array<ArrayBuffer>
+): Promise<string> {
   const hash = await sha256(hostKeyBlob);
   return `SHA256:${u8ToB64(hash).replace(/=+$/, '')}`;
 }
 
-function mpintToFixed32(bytes) {
+function mpintToFixed32(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   let start = 0;
   while (start < bytes.length && bytes[start] === 0) start++;
   const trimmed = bytes.subarray(start);
@@ -208,7 +254,11 @@ function mpintToFixed32(bytes) {
   return out;
 }
 
-async function verifyHostKeySignature(hostKeyBlob, exchangeHash, sigBlob) {
+async function verifyHostKeySignature(
+  hostKeyBlob: Uint8Array<ArrayBuffer>,
+  exchangeHash: Uint8Array<ArrayBuffer>,
+  sigBlob: Uint8Array<ArrayBuffer>
+): Promise<void> {
   const kr = new SshReader(hostKeyBlob);
   const keyType = kr.readString();
 
@@ -258,29 +308,43 @@ async function verifyHostKeySignature(hostKeyBlob, exchangeHash, sigBlob) {
  * Minimal browser-compatible SSHv2 client over WebSocket (/ws/ssh -> sshd:22).
  *
  * Algorithms (all native WebCrypto):
- * - KEX: ecdh-sha2-nistp256
+ * - KEX: curve25519-sha256, ecdh-sha2-nistp256
  * - Host keys: ssh-ed25519, ecdsa-sha2-nistp256
  * - Cipher: aes256-gcm@openssh.com
  * - Userauth: publickey (including webauthn-sk-ecdsa-sha2-nistp256@openssh.com)
  */
 export class SshClient {
-  constructor({ wsUrl, WebSocketImpl = globalThis.WebSocket, onStatus = () => {} }) {
+  readonly wsUrl: string;
+  private readonly WebSocketImpl: typeof WebSocket;
+  private readonly onStatus: (state: string, msg: string) => void;
+
+  private stream: WsByteStream | null = null;
+  private sessionId: Uint8Array<ArrayBuffer> | null = null;
+  private c2sKey: CryptoKey | null = null;
+  private c2sIv: Uint8Array<ArrayBuffer> | null = null;
+  private s2cKey: CryptoKey | null = null;
+  private s2cIv: Uint8Array<ArrayBuffer> | null = null;
+  private encrypted = false;
+  hostKeyFingerprint: string | null = null;
+  hostKeyBlob: Uint8Array<ArrayBuffer> | null = null;
+
+  constructor({
+    wsUrl,
+    WebSocketImpl = globalThis.WebSocket,
+    onStatus = () => {},
+  }: SshClientOptions) {
     this.wsUrl = wsUrl;
     this.WebSocketImpl = WebSocketImpl;
     this.onStatus = onStatus;
-
-    this.stream = null;
-    this.sessionId = null;
-    this.c2sKey = null;
-    this.c2sIv = null;
-    this.s2cKey = null;
-    this.s2cIv = null;
-    this.encrypted = false;
-    this.hostKeyFingerprint = null;
-    this.hostKeyBlob = null;
   }
 
-  async _sendPacket(payload) {
+  private _requireStream(): WsByteStream {
+    if (!this.stream) throw new Error('SSH transport not connected');
+    return this.stream;
+  }
+
+  private async _sendPacket(payload: Uint8Array<ArrayBuffer>): Promise<void> {
+    const stream = this._requireStream();
     if (!this.encrypted) {
       const blockSize = 8;
       let padLen = blockSize - ((5 + payload.length) % blockSize);
@@ -288,7 +352,7 @@ export class SshClient {
       const packetLen = 1 + payload.length + padLen;
       const padding = crypto.getRandomValues(new Uint8Array(padLen));
       const frame = concatBytes(sshUint32(packetLen), new Uint8Array([padLen]), payload, padding);
-      this.stream.send(frame);
+      stream.send(frame);
       return;
     }
 
@@ -303,44 +367,45 @@ export class SshClient {
     const padding = crypto.getRandomValues(new Uint8Array(padLen));
     const plaintext = concatBytes(new Uint8Array([padLen]), payload, padding);
 
-    const iv = new Uint8Array(this.c2sIv);
-    incrementGcmIv(this.c2sIv);
+    const iv = new Uint8Array(this.c2sIv!);
+    incrementGcmIv(this.c2sIv!);
 
     const ciphertextAndTag = new Uint8Array(
       await crypto.subtle.encrypt(
         { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
-        this.c2sKey,
+        this.c2sKey!,
         plaintext
       )
     );
-    this.stream.send(concatBytes(aad, ciphertextAndTag));
+    stream.send(concatBytes(aad, ciphertextAndTag));
   }
 
-  async _readRawPacket() {
+  private async _readRawPacket(): Promise<Uint8Array<ArrayBuffer>> {
+    const stream = this._requireStream();
     if (!this.encrypted) {
-      const lenBytes = await this.stream.readExact(4);
+      const lenBytes = await stream.readExact(4);
       const packetLen = new DataView(lenBytes.buffer).getUint32(0, false);
       if (packetLen < 2 || packetLen > 256 * 1024) {
         throw new Error(`Invalid unencrypted SSH packet length: ${packetLen}`);
       }
-      const body = await this.stream.readExact(packetLen);
+      const body = await stream.readExact(packetLen);
       const padLen = body[0];
       return body.slice(1, packetLen - padLen);
     }
 
-    const aad = await this.stream.readExact(4);
+    const aad = await stream.readExact(4);
     const packetLen = new DataView(aad.buffer).getUint32(0, false);
     if (packetLen < 16 || packetLen > 256 * 1024) {
       throw new Error(`Invalid encrypted SSH packet length: ${packetLen}`);
     }
-    const ciphertextAndTag = await this.stream.readExact(packetLen + 16);
-    const iv = new Uint8Array(this.s2cIv);
-    incrementGcmIv(this.s2cIv);
+    const ciphertextAndTag = await stream.readExact(packetLen + 16);
+    const iv = new Uint8Array(this.s2cIv!);
+    incrementGcmIv(this.s2cIv!);
 
     const plaintext = new Uint8Array(
       await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
-        this.s2cKey,
+        this.s2cKey!,
         ciphertextAndTag
       )
     );
@@ -348,7 +413,7 @@ export class SshClient {
     return plaintext.slice(1, packetLen - padLen);
   }
 
-  async _readPacket() {
+  private async _readPacket(): Promise<Uint8Array<ArrayBuffer>> {
     while (true) {
       const pkt = await this._readRawPacket();
       const type = pkt[0];
@@ -365,9 +430,14 @@ export class SshClient {
     }
   }
 
-  async _deriveKey(kMpint, exchangeHash, letterChar, length) {
+  private async _deriveKey(
+    kMpint: Uint8Array<ArrayBuffer>,
+    exchangeHash: Uint8Array<ArrayBuffer>,
+    letterChar: string,
+    length: number
+  ): Promise<Uint8Array<ArrayBuffer>> {
     const letter = new Uint8Array([letterChar.charCodeAt(0)]);
-    let buf = await sha256(concatBytes(kMpint, exchangeHash, letter, this.sessionId));
+    let buf = await sha256(concatBytes(kMpint, exchangeHash, letter, this.sessionId!));
     while (buf.length < length) {
       const next = await sha256(concatBytes(kMpint, exchangeHash, buf));
       buf = concatBytes(buf, next);
@@ -375,7 +445,10 @@ export class SshClient {
     return buf.slice(0, length);
   }
 
-  async connect({ expectedHostKeyFingerprint, onHostKey } = {}) {
+  async connect({
+    expectedHostKeyFingerprint,
+    onHostKey,
+  }: SshConnectOptions = {}): Promise<SshConnectResult> {
     this.onStatus('ssh-connecting', 'Opening SSH transport…');
     const ws = await openWebSocket(this.wsUrl, this.WebSocketImpl);
     this.stream = new WsByteStream(ws);
@@ -392,7 +465,11 @@ export class SshClient {
     }
 
     // 2. KEXINIT
-    const clientKexAlgs = ['curve25519-sha256', 'curve25519-sha256@libssh.org', 'ecdh-sha2-nistp256'];
+    const clientKexAlgs = [
+      'curve25519-sha256',
+      'curve25519-sha256@libssh.org',
+      'ecdh-sha2-nistp256',
+    ];
     const cookie = crypto.getRandomValues(new Uint8Array(16));
     const clientKexInit = concatBytes(
       new Uint8Array([SSH_MSG.KEXINIT]),
@@ -429,10 +506,16 @@ export class SshClient {
 
     // 3. Key exchange (X25519 or ECDH P-256)
     const isX25519 = chosenKex.startsWith('curve25519-sha256');
-    const kexKeyAlgo = isX25519 ? { name: 'X25519' } : { name: 'ECDH', namedCurve: 'P-256' };
-    const ecdhPair = await crypto.subtle.generateKey(kexKeyAlgo, true, ['deriveBits']);
+    const kexKeyAlgo: AlgorithmIdentifier | EcKeyGenParams = isX25519
+      ? { name: 'X25519' }
+      : { name: 'ECDH', namedCurve: 'P-256' };
+    const ecdhPair = (await crypto.subtle.generateKey(kexKeyAlgo, true, [
+      'deriveBits',
+    ])) as CryptoKeyPair;
     const qClient = new Uint8Array(await crypto.subtle.exportKey('raw', ecdhPair.publicKey));
-    await this._sendPacket(concatBytes(new Uint8Array([SSH_MSG.KEX_ECDH_INIT]), sshString(qClient)));
+    await this._sendPacket(
+      concatBytes(new Uint8Array([SSH_MSG.KEX_ECDH_INIT]), sshString(qClient))
+    );
 
     const reply = await this._readPacket();
     if (reply[0] !== SSH_MSG.KEX_ECDH_REPLY) {
@@ -446,7 +529,9 @@ export class SshClient {
     const serverEcdhPub = await crypto.subtle.importKey('raw', qServer, kexKeyAlgo, false, []);
     const sharedSecret = new Uint8Array(
       await crypto.subtle.deriveBits(
-        isX25519 ? { name: 'X25519', public: serverEcdhPub } : { name: 'ECDH', public: serverEcdhPub },
+        isX25519
+          ? ({ name: 'X25519', public: serverEcdhPub } as EcdhKeyDeriveParams)
+          : { name: 'ECDH', public: serverEcdhPub },
         ecdhPair.privateKey,
         256
       )
@@ -522,7 +607,7 @@ export class SshClient {
    * Authenticate with publickey (supports webauthn-sk-ecdsa-sha2-nistp256@openssh.com,
    * ssh-ed25519, ecdsa-sha2-nistp256, etc.).
    */
-  async authenticatePublicKey(username, signer) {
+  async authenticatePublicKey(username: string, signer: SshPublicKeySigner): Promise<boolean> {
     this.onStatus('ssh-auth', 'Authenticating with hardware key…');
 
     const baseReq = concatBytes(
@@ -535,7 +620,7 @@ export class SshClient {
       sshString(signer.publicKeyBlob)
     );
 
-    const signingBlob = concatBytes(sshString(this.sessionId), baseReq);
+    const signingBlob = concatBytes(sshString(this.sessionId!), baseReq);
     const signatureBlob = await signer.sign(signingBlob);
 
     await this._sendPacket(concatBytes(baseReq, sshString(signatureBlob)));
@@ -559,7 +644,7 @@ export class SshClient {
   /**
    * Run a single remote command over an SSH exec channel and return { stdout, stderr, exitStatus }.
    */
-  async exec(command) {
+  async exec(command: string): Promise<SshExecResult> {
     const localChannel = 0;
     const initialWindow = 1024 * 1024;
     const maxPacket = 32768;
@@ -574,7 +659,7 @@ export class SshClient {
       )
     );
 
-    let remoteChannel = null;
+    let remoteChannel: number | null = null;
     while (remoteChannel === null) {
       const pkt = await this._readPacket();
       if (pkt[0] === SSH_MSG.GLOBAL_REQUEST) {
@@ -606,9 +691,9 @@ export class SshClient {
       )
     );
 
-    const stdoutChunks = [];
-    const stderrChunks = [];
-    let exitStatus = null;
+    const stdoutChunks: Uint8Array<ArrayBuffer>[] = [];
+    const stderrChunks: Uint8Array<ArrayBuffer>[] = [];
+    let exitStatus: number | null = null;
 
     while (true) {
       const pkt = await this._readPacket();
@@ -657,7 +742,7 @@ export class SshClient {
     };
   }
 
-  close() {
+  close(): void {
     if (this.stream) {
       this.stream.close();
       this.stream = null;
@@ -665,7 +750,7 @@ export class SshClient {
   }
 }
 
-function randomAlphaNum(len) {
+function randomAlphaNum(len: number): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   const bytes = crypto.getRandomValues(new Uint8Array(len));
   let out = '';
@@ -678,14 +763,14 @@ function randomAlphaNum(len) {
  * Mirrors EternalTerminal's SshSetupHandler.cpp.
  */
 export async function bootstrapEtOverSsh(
-  sshClient,
+  sshClient: SshClient,
   {
     etTerminalPath = 'etterminal',
     serverFifo = '',
     term = 'xterm-256color',
     verbose = 0,
-  } = {}
-) {
+  }: BootstrapEtOptions = {}
+): Promise<BootstrapEtResult> {
   const rawId = 'XXX' + randomAlphaNum(13);
   const rawPasskey = randomAlphaNum(32);
 

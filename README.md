@@ -72,7 +72,7 @@ ssh.example.com {
     }
 
     handle {
-        root * /path/to/webssh/public
+        root * /path/to/webssh/dist
         file_server
     }
 }

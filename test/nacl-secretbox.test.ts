@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {
   secretboxEasy,
   secretboxOpenEasy,
-} from '../public/lib/nacl-secretbox.js';
+} from '../src/lib/nacl-secretbox.ts';
 
-function hexToU8(hex) {
+function hexToU8(hex: string): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -13,7 +13,7 @@ function hexToU8(hex) {
   return out;
 }
 
-function u8ToHex(u8) {
+function u8ToHex(u8: Uint8Array): string {
   return Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -47,7 +47,7 @@ test('XSalsa20-Poly1305 matches official NaCl secretbox test vector', () => {
       'e355a5'
   );
 
-  // Wait: let's also verify roundtrip + tamper detection directly
+  // Verify roundtrip + tamper detection directly
   const boxed = secretboxEasy(message, nonce, key);
   const opened = secretboxOpenEasy(boxed, nonce, key);
   assert.deepEqual(opened, message);
@@ -76,6 +76,7 @@ test('XSalsa20-Poly1305 matches official NaCl secretbox test vector', () => {
     const c = secretboxEasy(plain, nonce, key);
     assert.equal(c.length, len + 16);
     const p = secretboxOpenEasy(c, nonce, key);
+    assert.ok(p !== null);
     assert.equal(u8ToHex(p), u8ToHex(plain));
   }
   assert.ok(expectedBox.length === naclMsg.length + 16);

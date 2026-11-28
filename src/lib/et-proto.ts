@@ -9,14 +9,14 @@ export const EtPacketType = {
   HEARTBEAT: 254,
   INITIAL_PAYLOAD: 253,
   INITIAL_RESPONSE: 252,
-};
+} as const;
 
 export const ConnectStatus = {
   NEW_CLIENT: 1,
   RETURNING_CLIENT: 2,
   INVALID_KEY: 3,
   MISMATCHED_PROTOCOL: 4,
-};
+} as const;
 
 export const TerminalPacketType = {
   KEEP_ALIVE: 0,
@@ -28,12 +28,16 @@ export const TerminalPacketType = {
   TERMINAL_USER_INFO: 8,
   TERMINAL_INIT: 9,
   JUMPHOST_INIT: 10,
-};
+} as const;
 
-function encodeVarint(val) {
+type ProtoField =
+  | { fieldNum: number; wireType: 0; value: number }
+  | { fieldNum: number; wireType: 2; value: Uint8Array };
+
+function encodeVarint(val: number | bigint): number[] {
   let n = BigInt(val);
   if (n < 0n) n = BigInt.asUintN(64, n);
-  const out = [];
+  const out: number[] = [];
   while (n >= 0x80n) {
     out.push(Number((n & 0x7fn) | 0x80n));
     n >>= 7n;
@@ -42,7 +46,7 @@ function encodeVarint(val) {
   return out;
 }
 
-function readVarint(buf, offset) {
+function readVarint(buf: Uint8Array, offset: number): { value: number; offset: number } {
   let result = 0n;
   let shift = 0n;
   let pos = offset;
@@ -57,7 +61,7 @@ function readVarint(buf, offset) {
   throw new Error('Truncated varint');
 }
 
-function concatChunks(chunks) {
+function concatChunks(chunks: Uint8Array[]): Uint8Array<ArrayBuffer> {
   let total = 0;
   for (const c of chunks) total += c.length;
   const out = new Uint8Array(total);
@@ -69,23 +73,23 @@ function concatChunks(chunks) {
   return out;
 }
 
-function writeVarintField(chunks, fieldNum, val) {
+function writeVarintField(chunks: Uint8Array[], fieldNum: number, val: number): void {
   chunks.push(new Uint8Array(encodeVarint((fieldNum << 3) | 0)));
   chunks.push(new Uint8Array(encodeVarint(val)));
 }
 
-function writeBytesField(chunks, fieldNum, bytes) {
+function writeBytesField(chunks: Uint8Array[], fieldNum: number, bytes: Uint8Array): void {
   chunks.push(new Uint8Array(encodeVarint((fieldNum << 3) | 2)));
   chunks.push(new Uint8Array(encodeVarint(bytes.length)));
   chunks.push(bytes);
 }
 
-function writeStringField(chunks, fieldNum, str) {
+function writeStringField(chunks: Uint8Array[], fieldNum: number, str: string): void {
   writeBytesField(chunks, fieldNum, encoder.encode(str));
 }
 
-function parseFields(buf) {
-  const fields = [];
+function parseFields(buf: Uint8Array): ProtoField[] {
+  const fields: ProtoField[] = [];
   let pos = 0;
   while (pos < buf.length) {
     const tag = readVarint(buf, pos);
@@ -95,13 +99,13 @@ function parseFields(buf) {
     if (wireType === 0) {
       const v = readVarint(buf, pos);
       pos = v.offset;
-      fields.push({ fieldNum, wireType, value: v.value });
+      fields.push({ fieldNum, wireType: 0, value: v.value });
     } else if (wireType === 2) {
       const len = readVarint(buf, pos);
       pos = len.offset;
       const bytes = buf.subarray(pos, pos + len.value);
       pos += len.value;
-      fields.push({ fieldNum, wireType, value: bytes });
+      fields.push({ fieldNum, wireType: 2, value: bytes });
     } else if (wireType === 5) {
       pos += 4;
     } else if (wireType === 1) {
@@ -113,82 +117,111 @@ function parseFields(buf) {
   return fields;
 }
 
-export function encodeConnectRequest({ clientId, version = ET_PROTOCOL_VERSION }) {
-  const chunks = [];
+export interface ConnectRequestInput {
+  clientId?: string;
+  version?: number;
+}
+
+export interface ConnectResponse {
+  status: number;
+  error: string;
+}
+
+export function encodeConnectRequest({
+  clientId,
+  version = ET_PROTOCOL_VERSION,
+}: ConnectRequestInput): Uint8Array<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
   if (clientId !== undefined) writeStringField(chunks, 1, clientId);
   if (version !== undefined) writeVarintField(chunks, 2, version);
   return concatChunks(chunks);
 }
 
-export function decodeConnectResponse(buf) {
-  const out = { status: 0, error: '' };
+export function decodeConnectResponse(buf: Uint8Array): ConnectResponse {
+  const out: ConnectResponse = { status: 0, error: '' };
   for (const f of parseFields(buf)) {
-    if (f.fieldNum === 1) out.status = f.value;
-    else if (f.fieldNum === 2) out.error = decoder.decode(f.value);
+    if (f.fieldNum === 1 && f.wireType === 0) out.status = f.value;
+    else if (f.fieldNum === 2 && f.wireType === 2) out.error = decoder.decode(f.value);
   }
   return out;
 }
 
-export function encodeSequenceHeader(sequenceNumber) {
-  const chunks = [];
+export function encodeSequenceHeader(sequenceNumber: number): Uint8Array<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
   writeVarintField(chunks, 1, sequenceNumber);
   return concatChunks(chunks);
 }
 
-export function decodeSequenceHeader(buf) {
+export function decodeSequenceHeader(buf: Uint8Array): { sequenceNumber: number } {
   let sequenceNumber = 0;
   for (const f of parseFields(buf)) {
-    if (f.fieldNum === 1) sequenceNumber = f.value;
+    if (f.fieldNum === 1 && f.wireType === 0) sequenceNumber = f.value;
   }
   return { sequenceNumber };
 }
 
-export function encodeCatchupBuffer(buffers) {
-  const chunks = [];
+export function encodeCatchupBuffer(buffers: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
   for (const b of buffers) {
     writeBytesField(chunks, 1, b);
   }
   return concatChunks(chunks);
 }
 
-export function decodeCatchupBuffer(buf) {
-  const buffers = [];
+export function decodeCatchupBuffer(buf: Uint8Array): { buffers: Uint8Array<ArrayBuffer>[] } {
+  const buffers: Uint8Array<ArrayBuffer>[] = [];
   for (const f of parseFields(buf)) {
-    if (f.fieldNum === 1) buffers.push(new Uint8Array(f.value));
+    if (f.fieldNum === 1 && f.wireType === 2) buffers.push(new Uint8Array(f.value));
   }
   return { buffers };
 }
 
-export function encodeInitialPayload({ jumphost = false } = {}) {
-  const chunks = [];
+export function encodeInitialPayload({
+  jumphost = false,
+}: { jumphost?: boolean } = {}): Uint8Array<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
   writeVarintField(chunks, 1, jumphost ? 1 : 0);
   return concatChunks(chunks);
 }
 
-export function decodeInitialResponse(buf) {
+export function decodeInitialResponse(buf: Uint8Array): { error: string } {
   const out = { error: '' };
   for (const f of parseFields(buf)) {
-    if (f.fieldNum === 1) out.error = decoder.decode(f.value);
+    if (f.fieldNum === 1 && f.wireType === 2) out.error = decoder.decode(f.value);
   }
   return out;
 }
 
-export function encodeTerminalBuffer(bytes) {
-  const chunks = [];
+export function encodeTerminalBuffer(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
   writeBytesField(chunks, 1, bytes);
   return concatChunks(chunks);
 }
 
-export function decodeTerminalBuffer(buf) {
-  let buffer = new Uint8Array(0);
+export function decodeTerminalBuffer(buf: Uint8Array): { buffer: Uint8Array<ArrayBuffer> } {
+  let buffer: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   for (const f of parseFields(buf)) {
-    if (f.fieldNum === 1) buffer = new Uint8Array(f.value);
+    if (f.fieldNum === 1 && f.wireType === 2) buffer = new Uint8Array(f.value);
   }
   return { buffer };
 }
 
-export function encodeTerminalInfo({ id = '', row, column, width = 0, height = 0 }) {
-  const chunks = [];
+export interface TerminalInfoInput {
+  id?: string;
+  row?: number;
+  column?: number;
+  width?: number;
+  height?: number;
+}
+
+export function encodeTerminalInfo({
+  id = '',
+  row,
+  column,
+  width = 0,
+  height = 0,
+}: TerminalInfoInput): Uint8Array<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
   if (id) writeStringField(chunks, 1, id);
   if (row !== undefined) writeVarintField(chunks, 2, row);
   if (column !== undefined) writeVarintField(chunks, 3, column);

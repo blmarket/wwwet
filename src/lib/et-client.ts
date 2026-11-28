@@ -3,7 +3,7 @@ import {
   SECRETBOX_NONCEBYTES,
   secretboxEasy,
   secretboxOpenEasy,
-} from './nacl-secretbox.js';
+} from './nacl-secretbox.ts';
 import {
   ET_PROTOCOL_VERSION,
   EtPacketType,
@@ -20,13 +20,13 @@ import {
   encodeTerminalBuffer,
   decodeTerminalBuffer,
   encodeTerminalInfo,
-} from './et-proto.js';
+} from './et-proto.ts';
 
 const CLIENT_SERVER_NONCE_MSB = 0;
 const SERVER_CLIENT_NONCE_MSB = 1;
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
 
-function concatU8(a, b) {
+function concatU8(a: Uint8Array<ArrayBuffer>, b: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
   if (a.length === 0) return b;
   if (b.length === 0) return a;
   const out = new Uint8Array(a.length + b.length);
@@ -35,35 +35,85 @@ function concatU8(a, b) {
   return out;
 }
 
-function writeInt64LE(n) {
+function writeInt64LE(n: number): Uint8Array<ArrayBuffer> {
   const buf = new Uint8Array(8);
   const dv = new DataView(buf.buffer);
   dv.setBigInt64(0, BigInt(n), true);
   return buf;
 }
 
-function readInt64LE(buf, offset = 0) {
+function readInt64LE(buf: Uint8Array, offset = 0): number {
   const dv = new DataView(buf.buffer, buf.byteOffset + offset, 8);
   return Number(dv.getBigInt64(0, true));
 }
 
-function writeUint32BE(n) {
+function writeUint32BE(n: number): Uint8Array<ArrayBuffer> {
   const buf = new Uint8Array(4);
   const dv = new DataView(buf.buffer);
   dv.setUint32(0, n, false);
   return buf;
 }
 
-function readUint32BE(buf, offset = 0) {
+function readUint32BE(buf: Uint8Array, offset = 0): number {
   const dv = new DataView(buf.buffer, buf.byteOffset + offset, 4);
   return dv.getUint32(0, false);
+}
+
+function unrefTimer(timer: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>): void {
+  const t = timer as unknown as { unref?: () => void };
+  t.unref?.();
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export interface EtSessionState {
+  clientId: string;
+  passkey: string;
+  readSeq: number;
+  writeSeq: number;
+  readerNonce: number[];
+  writerNonce: number[];
+  initialized: boolean;
+}
+
+export interface EtClientOptions {
+  wsUrl: string;
+  clientId: string;
+  passkey: string;
+  WebSocketImpl?: typeof WebSocket;
+  keepaliveMs?: number;
+  onOutput?: (bytes: Uint8Array<ArrayBuffer>) => void;
+  onStatus?: (state: string, msg: string) => void;
+  onStateChange?: (state: EtSessionState) => void;
+  onTerminated?: (reason: string) => void;
+}
+
+export type EtClientFromStateOptions = Omit<EtClientOptions, 'clientId' | 'passkey'>;
+
+interface DecryptedPacket {
+  header: number;
+  payload: Uint8Array<ArrayBuffer>;
+}
+
+interface PendingPacket {
+  headerByte: number;
+  payloadBytes: Uint8Array<ArrayBuffer>;
 }
 
 /**
  * Matches EternalTerminal's CryptoHandler (src/base/CryptoHandler.cpp).
  */
 export class EtCryptoHandler {
-  constructor(passkeyStr, nonceMSB, initialNonce = null) {
+  readonly key: Uint8Array<ArrayBuffer>;
+  readonly nonce: Uint8Array<ArrayBuffer>;
+
+  constructor(
+    passkeyStr: string | Uint8Array,
+    nonceMSB: number,
+    initialNonce: ArrayLike<number> | null = null
+  ) {
     const keyBytes =
       typeof passkeyStr === 'string' ? new TextEncoder().encode(passkeyStr) : passkeyStr;
     if (keyBytes.length !== SECRETBOX_KEYBYTES) {
@@ -78,19 +128,19 @@ export class EtCryptoHandler {
     }
   }
 
-  incrementNonce() {
+  incrementNonce(): void {
     for (let i = 0; i < SECRETBOX_NONCEBYTES; i++) {
       this.nonce[i] = (this.nonce[i] + 1) & 0xff;
       if (this.nonce[i] !== 0) break;
     }
   }
 
-  encrypt(plain) {
+  encrypt(plain: Uint8Array): Uint8Array<ArrayBuffer> {
     this.incrementNonce();
     return secretboxEasy(plain, this.nonce, this.key);
   }
 
-  decrypt(cipher) {
+  decrypt(cipher: Uint8Array): Uint8Array<ArrayBuffer> {
     this.incrementNonce();
     const plain = secretboxOpenEasy(cipher, this.nonce, this.key);
     if (!plain) throw new Error('ET decrypt failed (key/nonce mismatch)');
@@ -102,27 +152,28 @@ export class EtCryptoHandler {
  * Async byte stream reader over a WebSocket (works with browser WebSocket and Node WebSocket).
  */
 class WsByteStream {
-  constructor(ws) {
-    this.ws = ws;
-    this.buf = new Uint8Array(0);
-    this.closed = false;
-    this.closeReason = '';
-    this.waiters = [];
+  private readonly ws: WebSocket;
+  private buf: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+  closed = false;
+  closeReason = '';
+  private waiters: Array<() => void> = [];
 
+  constructor(ws: WebSocket) {
+    this.ws = ws;
     ws.binaryType = 'arraybuffer';
-    ws.addEventListener('message', (ev) => {
-      let chunk;
+    ws.addEventListener('message', (ev: MessageEvent) => {
+      let chunk: Uint8Array<ArrayBuffer>;
       if (ev.data instanceof ArrayBuffer) {
         chunk = new Uint8Array(ev.data);
       } else if (ArrayBuffer.isView(ev.data)) {
-        chunk = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+        chunk = new Uint8Array(ev.data.buffer as ArrayBuffer, ev.data.byteOffset, ev.data.byteLength);
       } else {
         chunk = new TextEncoder().encode(String(ev.data));
       }
       this.buf = concatU8(this.buf, chunk);
       this._notify();
     });
-    ws.addEventListener('close', (ev) => {
+    ws.addEventListener('close', (ev: CloseEvent) => {
       this.closed = true;
       this.closeReason = ev.reason || `code ${ev.code}`;
       this._notify();
@@ -134,31 +185,31 @@ class WsByteStream {
     });
   }
 
-  _notify() {
+  private _notify(): void {
     const list = this.waiters;
     this.waiters = [];
     for (const fn of list) fn();
   }
 
-  async readExact(n) {
+  async readExact(n: number): Promise<Uint8Array<ArrayBuffer>> {
     while (this.buf.length < n) {
       if (this.closed) {
         throw new Error(`WebSocket closed while reading ${n} bytes (${this.closeReason})`);
       }
-      await new Promise((resolve) => this.waiters.push(resolve));
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
     }
     const out = this.buf.slice(0, n);
     this.buf = this.buf.subarray(n);
     return out;
   }
 
-  send(bytes) {
+  send(bytes: Uint8Array<ArrayBuffer>): boolean {
     if (this.closed || this.ws.readyState !== 1) return false;
     this.ws.send(bytes);
     return true;
   }
 
-  close() {
+  close(): void {
     if (!this.closed) {
       try {
         this.ws.close(1000, 'client close');
@@ -169,7 +220,7 @@ class WsByteStream {
   }
 }
 
-function openWebSocket(url, WebSocketImpl = globalThis.WebSocket) {
+function openWebSocket(url: string, WebSocketImpl: typeof WebSocket = globalThis.WebSocket): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocketImpl(url);
     ws.binaryType = 'arraybuffer';
@@ -197,6 +248,32 @@ function openWebSocket(url, WebSocketImpl = globalThis.WebSocket) {
  * - State export/import for IndexedDB persistence across tab discard
  */
 export class EtClient {
+  readonly wsUrl: string;
+  readonly clientId: string;
+  readonly passkey: string;
+  private readonly WebSocketImpl: typeof WebSocket;
+  private readonly keepaliveMs: number;
+  private readonly onOutput: (bytes: Uint8Array<ArrayBuffer>) => void;
+  private readonly onStatus: (state: string, msg: string) => void;
+  private readonly onStateChange: (state: EtSessionState) => void;
+  private readonly onTerminated: (reason: string) => void;
+
+  private readerCrypto: EtCryptoHandler;
+  private writerCrypto: EtCryptoHandler;
+  private readSeq = 0;
+  private writeSeq = 0;
+  private backupBuffer: Uint8Array<ArrayBuffer>[] = []; // newest first, matches BackedWriter
+  private backupBytes = 0;
+  private pendingOutbound: PendingPacket[] = [];
+  private initialized = false;
+
+  private stream: WsByteStream | null = null;
+  closed = false;
+  private reconnecting = false;
+  private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private waitingKeepalive = false;
+  private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor({
     wsUrl,
     clientId,
@@ -207,7 +284,7 @@ export class EtClient {
     onStatus = () => {},
     onStateChange = () => {},
     onTerminated = () => {},
-  }) {
+  }: EtClientOptions) {
     this.wsUrl = wsUrl;
     this.clientId = clientId;
     this.passkey = passkey;
@@ -220,22 +297,9 @@ export class EtClient {
 
     this.readerCrypto = new EtCryptoHandler(passkey, SERVER_CLIENT_NONCE_MSB);
     this.writerCrypto = new EtCryptoHandler(passkey, CLIENT_SERVER_NONCE_MSB);
-    this.readSeq = 0;
-    this.writeSeq = 0;
-    this.backupBuffer = []; // newest first, matches BackedWriter
-    this.backupBytes = 0;
-    this.pendingOutbound = [];
-    this.initialized = false;
-
-    this.stream = null;
-    this.closed = false;
-    this.reconnecting = false;
-    this.keepaliveTimer = null;
-    this.waitingKeepalive = false;
-    this._reconnectTimer = null;
   }
 
-  exportState() {
+  exportState(): EtSessionState {
     return {
       clientId: this.clientId,
       passkey: this.passkey,
@@ -247,7 +311,7 @@ export class EtClient {
     };
   }
 
-  static fromState(saved, opts) {
+  static fromState(saved: EtSessionState, opts: EtClientFromStateOptions): EtClient {
     const client = new EtClient({
       ...opts,
       clientId: saved.clientId,
@@ -273,12 +337,12 @@ export class EtClient {
     return client;
   }
 
-  async _writeProto(stream, bytes) {
+  private async _writeProto(stream: WsByteStream, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
     const frame = concatU8(writeInt64LE(bytes.length), bytes);
     if (!stream.send(frame)) throw new Error('Failed to send proto');
   }
 
-  async _readProto(stream) {
+  private async _readProto(stream: WsByteStream): Promise<Uint8Array<ArrayBuffer>> {
     const lenBuf = await stream.readExact(8);
     const len = readInt64LE(lenBuf, 0);
     if (len < 0 || len > 128 * 1024 * 1024) {
@@ -288,7 +352,10 @@ export class EtClient {
     return stream.readExact(len);
   }
 
-  _serializeAndEncryptPacket(headerByte, payloadBytes) {
+  private _serializeAndEncryptPacket(
+    headerByte: number,
+    payloadBytes: Uint8Array<ArrayBuffer>
+  ): Uint8Array<ArrayBuffer> {
     const ciphertext = this.writerCrypto.encrypt(payloadBytes);
     const serialized = new Uint8Array(2 + ciphertext.length);
     serialized[0] = 1; // encrypted = true
@@ -299,14 +366,14 @@ export class EtClient {
     this.backupBytes += serialized.length;
     this.writeSeq += 1;
     while (this.backupBytes > MAX_BACKUP_BYTES && this.backupBuffer.length > 0) {
-      const dropped = this.backupBuffer.pop();
+      const dropped = this.backupBuffer.pop()!;
       this.backupBytes -= dropped.length;
     }
     this.onStateChange(this.exportState());
     return serialized;
   }
 
-  _sendBackedPacket(headerByte, payloadBytes) {
+  private _sendBackedPacket(headerByte: number, payloadBytes: Uint8Array<ArrayBuffer>): boolean {
     if (!this.stream || this.stream.closed) {
       if (headerByte !== TerminalPacketType.KEEP_ALIVE) {
         this.pendingOutbound.push({ headerByte, payloadBytes });
@@ -318,14 +385,14 @@ export class EtClient {
     return this.stream.send(frame);
   }
 
-  _flushPendingOutbound() {
+  private _flushPendingOutbound(): void {
     while (this.pendingOutbound.length > 0 && this.stream && !this.stream.closed) {
-      const { headerByte, payloadBytes } = this.pendingOutbound.shift();
+      const { headerByte, payloadBytes } = this.pendingOutbound.shift()!;
       this._sendBackedPacket(headerByte, payloadBytes);
     }
   }
 
-  _decryptSerializedPacket(serialized) {
+  private _decryptSerializedPacket(serialized: Uint8Array): DecryptedPacket {
     if (serialized.length < 2) throw new Error('ET packet too short');
     const encrypted = serialized[0];
     const header = serialized[1];
@@ -335,7 +402,7 @@ export class EtClient {
     return { header, payload };
   }
 
-  async _readBackedPacket(stream) {
+  private async _readBackedPacket(stream: WsByteStream): Promise<DecryptedPacket> {
     const lenBuf = await stream.readExact(4);
     const len = readUint32BE(lenBuf, 0);
     if (len < 2 || len > 128 * 1024 * 1024) {
@@ -348,7 +415,7 @@ export class EtClient {
     return pkt;
   }
 
-  async connect() {
+  async connect(): Promise<void> {
     this.onStatus('connecting', 'Connecting to etserver…');
     const ws = await openWebSocket(this.wsUrl, this.WebSocketImpl);
     const stream = new WsByteStream(ws);
@@ -379,7 +446,10 @@ export class EtClient {
       throw new Error(`Unexpected ET ConnectStatus ${resp.status}: ${resp.error}`);
     } else {
       this.stream = stream;
-      this._sendBackedPacket(EtPacketType.INITIAL_PAYLOAD, encodeInitialPayload({ jumphost: false }));
+      this._sendBackedPacket(
+        EtPacketType.INITIAL_PAYLOAD,
+        encodeInitialPayload({ jumphost: false })
+      );
       const initPkt = await this._readBackedPacket(stream);
       if (initPkt.header !== EtPacketType.INITIAL_RESPONSE) {
         throw new Error(`Expected INITIAL_RESPONSE (252), got ${initPkt.header}`);
@@ -394,10 +464,12 @@ export class EtClient {
 
     this.onStatus('connected', `ET connected (rx=${this.readSeq}, tx=${this.writeSeq})`);
     this._startKeepalive();
-    this._readLoop(this.stream);
+    if (this.stream) {
+      void this._readLoop(this.stream);
+    }
   }
 
-  async _performRecovery(stream) {
+  private async _performRecovery(stream: WsByteStream): Promise<void> {
     // 1. Exchange SequenceHeader
     await this._writeProto(stream, encodeSequenceHeader(this.readSeq));
     const remoteSeqBytes = await this._readProto(stream);
@@ -405,10 +477,12 @@ export class EtClient {
 
     // 2. Send client catchup messages (if any)
     const toRecover = this.writeSeq - remoteReadSeq;
-    const recoveredClientMsgs = [];
+    const recoveredClientMsgs: Uint8Array<ArrayBuffer>[] = [];
     if (toRecover > 0) {
       if (toRecover > this.backupBuffer.length) {
-        throw new Error(`Server behind client backup buffer (${toRecover} > ${this.backupBuffer.length})`);
+        throw new Error(
+          `Server behind client backup buffer (${toRecover} > ${this.backupBuffer.length})`
+        );
       }
       for (let i = toRecover - 1; i >= 0; i--) {
         recoveredClientMsgs.push(this.backupBuffer[i]);
@@ -429,7 +503,7 @@ export class EtClient {
     this.onStateChange(this.exportState());
   }
 
-  _dispatchPacket(pkt) {
+  private _dispatchPacket(pkt: DecryptedPacket): void {
     if (pkt.header === TerminalPacketType.TERMINAL_BUFFER) {
       const { buffer } = decodeTerminalBuffer(pkt.payload);
       if (buffer.length > 0) {
@@ -440,7 +514,7 @@ export class EtClient {
     }
   }
 
-  async _readLoop(stream) {
+  private async _readLoop(stream: WsByteStream): Promise<void> {
     try {
       while (!this.closed && this.stream === stream) {
         const pkt = await this._readBackedPacket(stream);
@@ -452,13 +526,13 @@ export class EtClient {
         this._stopKeepalive();
         stream.close();
         this.stream = null;
-        this.onStatus('reconnecting', `Disconnected (${err.message}); reconnecting…`);
+        this.onStatus('reconnecting', `Disconnected (${errorMessage(err)}); reconnecting…`);
         this._scheduleReconnect();
       }
     }
   }
 
-  _startKeepalive() {
+  private _startKeepalive(): void {
     this._stopKeepalive();
     if (this.keepaliveMs <= 0) return;
     this.waitingKeepalive = false;
@@ -477,10 +551,10 @@ export class EtClient {
       this.waitingKeepalive = true;
       this._sendBackedPacket(TerminalPacketType.KEEP_ALIVE, new Uint8Array(0));
     }, this.keepaliveMs);
-    this.keepaliveTimer.unref?.();
+    unrefTimer(this.keepaliveTimer);
   }
 
-  _stopKeepalive() {
+  private _stopKeepalive(): void {
     if (this.keepaliveTimer) {
       clearInterval(this.keepaliveTimer);
       this.keepaliveTimer = null;
@@ -488,17 +562,17 @@ export class EtClient {
     this.waitingKeepalive = false;
   }
 
-  _scheduleReconnect(delayMs = 500) {
+  private _scheduleReconnect(delayMs = 500): void {
     if (this.closed || this.reconnecting) return;
     this.reconnecting = true;
-    this._reconnectTimer = setTimeout(async () => {
+    this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null;
-      await this.reconnectOnce(delayMs);
+      void this.reconnectOnce(delayMs);
     }, delayMs);
-    this._reconnectTimer.unref?.();
+    unrefTimer(this._reconnectTimer);
   }
 
-  async reconnectOnce(prevDelayMs = 500) {
+  async reconnectOnce(prevDelayMs = 500): Promise<void> {
     if (this.closed) return;
     try {
       const ws = await openWebSocket(this.wsUrl, this.WebSocketImpl);
@@ -524,36 +598,41 @@ export class EtClient {
       this.onStatus('connected', `ET resumed (rx=${this.readSeq}, tx=${this.writeSeq})`);
       this._flushPendingOutbound();
       this._startKeepalive();
-      this._readLoop(this.stream);
+      if (this.stream) {
+        void this._readLoop(this.stream);
+      }
     } catch (err) {
       this.reconnecting = false;
       if (this.closed) return;
       const nextDelay = Math.min(prevDelayMs * 1.5, 5000);
-      this.onStatus('reconnecting', `Reconnect retry in ${Math.round(nextDelay)}ms (${err.message})`);
+      this.onStatus(
+        'reconnecting',
+        `Reconnect retry in ${Math.round(nextDelay)}ms (${errorMessage(err)})`
+      );
       this._scheduleReconnect(nextDelay);
     }
   }
 
   /** Force-drop the current WebSocket (useful for testing lid-close recovery). */
-  dropTransport() {
+  dropTransport(): void {
     if (this.stream) {
       this.stream.close();
     }
   }
 
-  sendInput(data) {
+  sendInput(data: string | Uint8Array): boolean {
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
     return this._sendBackedPacket(TerminalPacketType.TERMINAL_BUFFER, encodeTerminalBuffer(bytes));
   }
 
-  resize(cols, rows) {
+  resize(cols: number, rows: number): boolean {
     return this._sendBackedPacket(
       TerminalPacketType.TERMINAL_INFO,
       encodeTerminalInfo({ id: this.clientId, row: rows, column: cols, width: 0, height: 0 })
     );
   }
 
-  close() {
+  close(): void {
     this.closed = true;
     this._stopKeepalive();
     if (this._reconnectTimer) {

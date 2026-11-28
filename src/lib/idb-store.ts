@@ -6,7 +6,7 @@ const DB_NAME = 'webssh-state';
 const STORE_NAME = 'kv';
 const DB_VERSION = 1;
 
-function openDb() {
+function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
@@ -20,17 +20,17 @@ function openDb() {
   });
 }
 
-export async function idbGet(key) {
+export async function idbGet<T = unknown>(key: IDBValidKey): Promise<T | null> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const req = tx.objectStore(STORE_NAME).get(key);
-    req.onsuccess = () => resolve(req.result ?? null);
+    req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
     req.onerror = () => reject(req.error);
   });
 }
 
-export async function idbSet(key, value) {
+export async function idbSet<T>(key: IDBValidKey, value: T): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -40,7 +40,7 @@ export async function idbSet(key, value) {
   });
 }
 
-export async function idbDelete(key) {
+export async function idbDelete(key: IDBValidKey): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');

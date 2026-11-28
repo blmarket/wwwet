@@ -11,15 +11,30 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        webssh = pkgs.stdenvNoCC.mkDerivation {
+        webssh = pkgs.buildNpmPackage {
           pname = "webssh";
           version = "0.1.0";
-          src = ./public;
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./index.html
+              ./package.json
+              ./package-lock.json
+              ./public
+              ./src
+              ./tsconfig.json
+            ];
+          };
+
+          npmDeps = pkgs.importNpmLock {
+            npmRoot = ./.;
+          };
+          npmConfigHook = pkgs.importNpmLock.npmConfigHook;
 
           installPhase = ''
             runHook preInstall
             mkdir -p $out
-            cp -r ./* $out/
+            cp -r dist/* $out/
             runHook postInstall
           '';
         };
@@ -142,6 +157,7 @@ EOF
         devShells.default = pkgs.mkShell {
           packages = [
             pkgs.nodejs_22
+            pkgs.typescript
             pkgs.openssh
             pkgs.eternal-terminal
             pkgs.python3Packages.websockify

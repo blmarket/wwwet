@@ -2,7 +2,22 @@
 
 const textDecoder = new TextDecoder();
 
-function readUint(buf, offset, ai) {
+export type CborValue =
+  | number
+  | string
+  | Uint8Array<ArrayBuffer>
+  | CborValue[]
+  | Map<CborValue, CborValue>
+  | boolean
+  | null
+  | undefined;
+
+export interface CborDecodeResult {
+  value: CborValue;
+  offset: number;
+}
+
+function readUint(buf: Uint8Array, offset: number, ai: number): { val: number; next: number } {
   if (ai < 24) return { val: ai, next: offset };
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   if (ai === 24) return { val: buf[offset], next: offset + 1 };
@@ -12,11 +27,11 @@ function readUint(buf, offset, ai) {
   throw new Error(`Unsupported CBOR additional info: ${ai}`);
 }
 
-export function decodeFirst(buf, startOffset = 0) {
+export function decodeFirst(buf: Uint8Array | ArrayBuffer, startOffset = 0): CborDecodeResult {
   const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
   let offset = startOffset;
 
-  function parse() {
+  function parse(): CborValue {
     if (offset >= u8.length) throw new Error('Unexpected end of CBOR');
     const initial = u8[offset++];
     const major = initial >>> 5;
@@ -49,14 +64,14 @@ export function decodeFirst(buf, startOffset = 0) {
     if (major === 4) {
       const { val: len, next } = readUint(u8, offset, ai);
       offset = next;
-      const arr = [];
+      const arr: CborValue[] = [];
       for (let i = 0; i < len; i++) arr.push(parse());
       return arr;
     }
     if (major === 5) {
       const { val: len, next } = readUint(u8, offset, ai);
       offset = next;
-      const map = new Map();
+      const map = new Map<CborValue, CborValue>();
       for (let i = 0; i < len; i++) {
         const k = parse();
         const v = parse();
@@ -83,6 +98,6 @@ export function decodeFirst(buf, startOffset = 0) {
   return { value, offset };
 }
 
-export function decode(buf) {
+export function decode(buf: Uint8Array | ArrayBuffer): CborValue {
   return decodeFirst(buf, 0).value;
 }

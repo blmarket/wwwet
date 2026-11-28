@@ -6,18 +6,22 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { execFileSync, spawn } from 'node:child_process';
-import { SshClient, bootstrapEtOverSsh } from '../public/lib/ssh-client.js';
-import { EtClient } from '../public/lib/et-client.js';
+import { SshClient, bootstrapEtOverSsh } from '../src/lib/ssh-client.ts';
+import { EtClient } from '../src/lib/et-client.ts';
 import {
   buildSkEcdsaPublicKeyBlob,
   buildWebAuthnSshSignature,
   formatAuthorizedKeysLine,
   u8ToB64Url,
-} from '../public/lib/webauthn-ssh.js';
+  type SshPublicKeySigner,
+} from '../src/lib/webauthn-ssh.ts';
 
-function findBin(name, nixAttr, envOverride) {
-  if (envOverride && process.env[envOverride] && fs.existsSync(process.env[envOverride])) {
-    return process.env[envOverride];
+function findBin(name: string, nixAttr: string, envOverride?: string): string | null {
+  if (envOverride) {
+    const envVal = process.env[envOverride];
+    if (envVal && fs.existsSync(envVal)) {
+      return envVal;
+    }
   }
   try {
     const out = execFileSync('which', [name], { encoding: 'utf8' }).trim();
@@ -41,22 +45,27 @@ function findBin(name, nixAttr, envOverride) {
   return null;
 }
 
-function getFreePort() {
+function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
     s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
+      const addr = s.address();
+      if (!addr || typeof addr === 'string') {
+        s.close(() => reject(new Error('Failed to get free port')));
+        return;
+      }
+      const { port } = addr;
       s.close(() => resolve(port));
     });
     s.on('error', reject);
   });
 }
 
-async function waitForPort(port, host = '127.0.0.1', timeoutMs = 5000) {
+async function waitForPort(port: number, host = '127.0.0.1', timeoutMs = 5000): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
-      await new Promise((resolve, reject) => {
+      await new Promise<void>((resolve, reject) => {
         const sock = net.createConnection({ host, port }, () => {
           sock.destroy();
           resolve();
@@ -71,15 +80,25 @@ async function waitForPort(port, host = '127.0.0.1', timeoutMs = 5000) {
   throw new Error(`Timed out waiting for ${host}:${port}`);
 }
 
-function createSimulatedWebAuthnSigner({ rpId, origin }) {
+interface SimulatedWebAuthnSigner extends SshPublicKeySigner {
+  authorizedKeysLine: string;
+}
+
+function createSimulatedWebAuthnSigner({
+  rpId,
+  origin,
+}: {
+  rpId: string;
+  origin: string;
+}): SimulatedWebAuthnSigner {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', {
     namedCurve: 'prime256v1',
   });
   const jwk = publicKey.export({ format: 'jwk' });
   const qBytes = new Uint8Array(65);
   qBytes[0] = 0x04;
-  qBytes.set(Buffer.from(jwk.x, 'base64url'), 1);
-  qBytes.set(Buffer.from(jwk.y, 'base64url'), 33);
+  qBytes.set(Buffer.from(jwk.x!, 'base64url'), 1);
+  qBytes.set(Buffer.from(jwk.y!, 'base64url'), 33);
 
   const publicKeyBlob = buildSkEcdsaPublicKeyBlob(qBytes, rpId);
   const authorizedKeysLine = formatAuthorizedKeysLine(qBytes, rpId, 'test@webssh');
@@ -89,7 +108,7 @@ function createSimulatedWebAuthnSigner({ rpId, origin }) {
     algorithm: 'webauthn-sk-ecdsa-sha2-nistp256@openssh.com',
     publicKeyBlob,
     authorizedKeysLine,
-    async sign(signingBlob) {
+    async sign(signingBlob: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
       const clientDataJSON = JSON.stringify({
         type: 'webauthn.get',
         challenge: u8ToB64Url(signingBlob),
@@ -127,7 +146,7 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
     return;
   }
   const etBinDir = path.dirname(etserverBin);
-  const publicDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../public');
+  const distDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../dist');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-full-'));
   const sshdPort = await getFreePort();
@@ -200,17 +219,17 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
           '--listen',
           `127.0.0.1:${wsPort}`,
           '--web',
-          publicDir,
+          distDir,
           '--target-config',
           targetsPath,
         ],
         { stdio: ['ignore', 'pipe', 'pipe'] }
       )
     : spawn(
-        websockifyBin,
+        websockifyBin!,
         [
           '--web',
-          publicDir,
+          distDir,
           '--file-only',
           '--token-plugin',
           'TokenFile',
@@ -222,14 +241,14 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
       );
 
   let etLogs = '';
-  etserverProc.stderr.on('data', (d) => (etLogs += d.toString()));
-  etserverProc.stdout.on('data', (d) => (etLogs += d.toString()));
+  etserverProc.stderr.on('data', (d: Buffer) => (etLogs += d.toString()));
+  etserverProc.stdout.on('data', (d: Buffer) => (etLogs += d.toString()));
   let wsLogs = '';
-  serverProc.stderr.on('data', (d) => (wsLogs += d.toString()));
-  serverProc.stdout.on('data', (d) => (wsLogs += d.toString()));
+  serverProc.stderr.on('data', (d: Buffer) => (wsLogs += d.toString()));
+  serverProc.stdout.on('data', (d: Buffer) => (wsLogs += d.toString()));
 
-  let ssh = null;
-  let etClient = null;
+  let ssh: SshClient | null = null;
+  let etClient: EtClient | null = null;
   try {
     await waitForPort(sshdPort);
     await waitForPort(etPort);
@@ -239,16 +258,17 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
     const indexRes = await fetch(`http://127.0.0.1:${wsPort}/`);
     assert.equal(indexRes.status, 200);
     const indexHtml = await indexRes.text();
-    assert.match(indexHtml, /<script[^>]+app\.js/);
+    const scriptMatch = indexHtml.match(/<script[^>]+src="([^"]+\.js)"/);
+    assert.ok(scriptMatch, 'index.html should reference a built JS module');
 
     const configRes = await fetch(`http://127.0.0.1:${wsPort}/config.json`);
     assert.equal(configRes.status, 200);
-    const configJson = await configRes.json();
+    const configJson = (await configRes.json()) as { wsPath?: string };
     assert.equal(configJson.wsPath, '/ws');
 
-    const mjsRes = await fetch(`http://127.0.0.1:${wsPort}/vendor/xterm/xterm.mjs`);
-    assert.equal(mjsRes.status, 200);
-    assert.match(mjsRes.headers.get('content-type') || '', /javascript/);
+    const jsRes = await fetch(`http://127.0.0.1:${wsPort}${scriptMatch[1]}`);
+    assert.equal(jsRes.status, 200);
+    assert.match(jsRes.headers.get('content-type') || '', /javascript/);
 
     // Step 1: Hardware WebAuthn SSH bootstrap via websockify ?token=localhost-ssh
     ssh = new SshClient({ wsUrl: `ws://127.0.0.1:${wsPort}/ws?token=localhost-ssh` });
@@ -266,12 +286,14 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
 
     // Step 2: Connect directly to etserver via websockify ?token=localhost-et
     let output = '';
-    const waitForOutput = (needle, timeoutMs = 8000) =>
+    const waitForOutput = (needle: string, timeoutMs = 8000): Promise<void> =>
       new Promise((resolve, reject) => {
         const check = () => {
           if (output.includes(needle)) return resolve();
           if (Date.now() > deadline) {
-            return reject(new Error(`Timed out waiting for ${JSON.stringify(needle)}; got:\n${output}`));
+            return reject(
+              new Error(`Timed out waiting for ${JSON.stringify(needle)}; got:\n${output}`)
+            );
           }
           setTimeout(check, 50);
         };
@@ -328,7 +350,9 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
     etClient.sendInput('exit\n');
     etClient.close();
   } catch (err) {
-    err.message += `\n--- etserver logs ---\n${etLogs}\n--- websockify logs ---\n${wsLogs}`;
+    if (err instanceof Error) {
+      err.message += `\n--- etserver logs ---\n${etLogs}\n--- websockify logs ---\n${wsLogs}`;
+    }
     throw err;
   } finally {
     ssh?.close();

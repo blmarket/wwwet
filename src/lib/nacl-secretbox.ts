@@ -1,22 +1,22 @@
-// Pure-JS XSalsa20-Poly1305 (libsodium crypto_secretbox_easy / crypto_secretbox_open_easy)
+// Pure-TS XSalsa20-Poly1305 (libsodium crypto_secretbox_easy / crypto_secretbox_open_easy)
 // Zero external dependencies; works in both browsers and Node.js.
 
-function rotl32(v, n) {
+function rotl32(v: number, n: number): number {
   return ((v << n) | (v >>> (32 - n))) >>> 0;
 }
 
-function load32LE(b, i) {
+function load32LE(b: Uint8Array, i: number): number {
   return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
 }
 
-function store32LE(b, i, v) {
+function store32LE(b: Uint8Array, i: number, v: number): void {
   b[i] = v & 0xff;
   b[i + 1] = (v >>> 8) & 0xff;
   b[i + 2] = (v >>> 16) & 0xff;
   b[i + 3] = (v >>> 24) & 0xff;
 }
 
-function salsa20Core(out, input, hsalsa) {
+function salsa20Core(out: Uint8Array, input: Uint32Array, hsalsa: boolean): void {
   const x = new Uint32Array(16);
   for (let i = 0; i < 16; i++) x[i] = input[i];
 
@@ -75,7 +75,7 @@ function salsa20Core(out, input, hsalsa) {
 
 const SIGMA = new Uint32Array([0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
 
-function hsalsa20(key, nonce16) {
+function hsalsa20(key: Uint8Array, nonce16: Uint8Array): Uint8Array<ArrayBuffer> {
   const input = new Uint32Array(16);
   input[0] = SIGMA[0];
   input[1] = load32LE(key, 0);
@@ -99,7 +99,11 @@ function hsalsa20(key, nonce16) {
   return subkey;
 }
 
-function xsalsa20Xor(msg, nonce24, key32) {
+function xsalsa20Xor(
+  msg: Uint8Array,
+  nonce24: Uint8Array,
+  key32: Uint8Array
+): { polyKey: Uint8Array<ArrayBuffer>; out: Uint8Array<ArrayBuffer> } {
   const subkey = hsalsa20(key32, nonce24.subarray(0, 16));
   const state = new Uint32Array(16);
   state[0] = SIGMA[0];
@@ -149,7 +153,7 @@ function xsalsa20Xor(msg, nonce24, key32) {
 // Poly1305 using BigInt (exact, clean, fast enough for terminal I/O)
 const P1305 = (1n << 130n) - 5n;
 
-function bytesToBigIntLE(bytes) {
+function bytesToBigIntLE(bytes: Uint8Array): bigint {
   let v = 0n;
   for (let i = bytes.length - 1; i >= 0; i--) {
     v = (v << 8n) | BigInt(bytes[i]);
@@ -157,7 +161,7 @@ function bytesToBigIntLE(bytes) {
   return v;
 }
 
-function poly1305Mac(msg, key32) {
+function poly1305Mac(msg: Uint8Array, key32: Uint8Array): Uint8Array<ArrayBuffer> {
   const rBytes = key32.slice(0, 16);
   rBytes[3] &= 15;
   rBytes[7] &= 15;
@@ -190,7 +194,11 @@ export const SECRETBOX_KEYBYTES = 32;
 export const SECRETBOX_NONCEBYTES = 24;
 export const SECRETBOX_MACBYTES = 16;
 
-export function secretboxEasy(plaintext, nonce, key) {
+export function secretboxEasy(
+  plaintext: Uint8Array,
+  nonce: Uint8Array,
+  key: Uint8Array
+): Uint8Array<ArrayBuffer> {
   if (key.length !== SECRETBOX_KEYBYTES) throw new Error('Invalid key length');
   if (nonce.length !== SECRETBOX_NONCEBYTES) throw new Error('Invalid nonce length');
   const { polyKey, out: ciphertext } = xsalsa20Xor(plaintext, nonce, key);
@@ -201,7 +209,11 @@ export function secretboxEasy(plaintext, nonce, key) {
   return result;
 }
 
-export function secretboxOpenEasy(boxed, nonce, key) {
+export function secretboxOpenEasy(
+  boxed: Uint8Array,
+  nonce: Uint8Array,
+  key: Uint8Array
+): Uint8Array<ArrayBuffer> | null {
   if (key.length !== SECRETBOX_KEYBYTES) throw new Error('Invalid key length');
   if (nonce.length !== SECRETBOX_NONCEBYTES) throw new Error('Invalid nonce length');
   if (boxed.length < SECRETBOX_MACBYTES) return null;
