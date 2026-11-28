@@ -137,7 +137,7 @@ export function buildSkEcdsaPublicKeyBlob(
 export function formatAuthorizedKeysLine(
   qBytes: Uint8Array,
   application: string,
-  comment = 'webssh-webauthn'
+  comment = 'wwwet-webauthn'
 ): string {
   const blob = buildSkEcdsaPublicKeyBlob(qBytes, application);
   return `sk-ecdsa-sha2-nistp256@openssh.com ${u8ToB64(blob)} ${comment}`;
@@ -248,7 +248,7 @@ export function parseWebAuthnRegistrationP256(
  */
 export async function registerWebAuthnSshKey({
   rpId = window.location.hostname,
-  rpName = 'webssh',
+  rpName = 'wwwet',
   userName = 'user',
   authenticatorAttachment,
 }: RegisterWebAuthnOptions = {}): Promise<WebAuthnKeyMeta> {

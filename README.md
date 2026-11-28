@@ -1,4 +1,4 @@
-# webssh
+# wwwet
 
 webauthn-based SSH web client
 
@@ -45,10 +45,10 @@ Then open `http://127.0.0.1:5173`.
 
 Optional environment variables:
 
-- `WEBSSH_DEV_HOST` / `WEBSSH_DEV_PORT`: Listen host and port (default: `127.0.0.1:5173`)
-- `WEBSSH_SSH_TARGET` / `WEBSSH_ET_TARGET`: Override default `localhost-ssh` (`127.0.0.1:22`) and `localhost-et` (`127.0.0.1:2022`) targets
-- `WEBSSH_TARGET_CONFIG`: Path to a `websockify` `TokenFile` (`token: host:port` lines)
-- `WEBSSH_WS_TARGET`: Proxy `/ws` to an external `websockify` server (e.g. `http://127.0.0.1:8765`) instead of using the built-in TCP bridge
+- `WWWET_DEV_HOST` / `WWWET_DEV_PORT`: Listen host and port (default: `127.0.0.1:5173`)
+- `WWWET_SSH_TARGET` / `WWWET_ET_TARGET`: Override default `localhost-ssh` (`127.0.0.1:22`) and `localhost-et` (`127.0.0.1:2022`) targets
+- `WWWET_TARGET_CONFIG`: Path to a `websockify` `TokenFile` (`token: host:port` lines)
+- `WWWET_WS_TARGET`: Proxy `/ws` to an external `websockify` server (e.g. `http://127.0.0.1:8765`) instead of using the built-in TCP bridge
 
 ## Quick Start (Nix)
 
@@ -99,7 +99,7 @@ ssh.example.com {
     }
 
     handle {
-        root * /path/to/webssh/dist
+        root * /path/to/wwwet/dist
         file_server
     }
 }
@@ -107,11 +107,11 @@ ssh.example.com {
 
 ### NixOS Example
 
-If you add this repository as a flake input named `webssh`, you can configure
+If you add this repository as a flake input named `wwwet`, you can configure
 Caddy and `websockify` in NixOS like this:
 
 ```nix
-{ pkgs, webssh, ... }:
+{ pkgs, wwwet, ... }:
 let
   websockifyTargets = pkgs.writeText "websockify-targets.conf" ''
     localhost-ssh: 127.0.0.1:22
@@ -142,7 +142,7 @@ in
         reverse_proxy 127.0.0.1:8765
       }
       handle {
-        root * ${webssh.packages.${pkgs.stdenv.hostPlatform.system}.default}
+        root * ${wwwet.packages.${pkgs.stdenv.hostPlatform.system}.default}
         file_server
       }
     '';

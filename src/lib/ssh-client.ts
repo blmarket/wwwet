@@ -42,7 +42,7 @@ const SSH_MSG = {
   CHANNEL_FAILURE: 100,
 } as const;
 
-const CLIENT_VERSION = 'SSH-2.0-webssh_0.1';
+const CLIENT_VERSION = 'SSH-2.0-wwwet_0.1';
 
 export interface SshClientOptions {
   wsUrl: string;

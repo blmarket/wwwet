@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "webssh",
-  "short_name": "webssh",
+  "name": "wwwet",
+  "short_name": "wwwet",
   "description": "Direct browser SSH (WebAuthn) + Eternal Terminal client",
   "start_url": "./",
   "scope": "./",

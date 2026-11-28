@@ -2,7 +2,7 @@
 // 1. Hardware WebAuthn key metadata (credentialId, public key Q, rpId — NO private key!)
 // 2. Pinned SSH host key fingerprints and saved username/target selection
 
-const DB_NAME = 'webssh-state';
+const DB_NAME = 'wwwet-state';
 const STORE_NAME = 'kv';
 const DB_VERSION = 1;
 

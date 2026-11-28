@@ -103,7 +103,7 @@ function setStatus(state: string, text: string): void {
 
   if (activeSessionLabel) {
     const prefix = state === 'reconnecting' ? '⟳ ' : state === 'error' ? '⚠ ' : '';
-    document.title = `${prefix}${activeSessionLabel} — webssh`;
+    document.title = `${prefix}${activeSessionLabel} — wwwet`;
   } else {
     document.title = DEFAULT_TITLE;
   }

@@ -1,5 +1,5 @@
 {
-  description = "webssh: Static-only browser SSH (WebAuthn) + Eternal Terminal client for websockify";
+  description = "wwwet: Static-only browser SSH (WebAuthn) + Eternal Terminal client for websockify";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
@@ -11,8 +11,8 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        webssh = pkgs.buildNpmPackage {
-          pname = "webssh";
+        wwwet = pkgs.buildNpmPackage {
+          pname = "wwwet";
           version = "0.1.0";
           src = pkgs.lib.fileset.toSource {
             root = ./.;
@@ -40,20 +40,20 @@
           '';
         };
 
-        defaultTargets = pkgs.writeText "webssh-targets.conf" ''
+        defaultTargets = pkgs.writeText "wwwet-targets.conf" ''
           localhost-ssh: 127.0.0.1:22
           localhost-et: 127.0.0.1:2022
         '';
 
         standalone = pkgs.writeShellApplication {
-          name = "webssh-standalone";
+          name = "wwwet-standalone";
           runtimeInputs = [ pkgs.python3Packages.websockify ];
           text = ''
-            listen="''${WEBSSH_LISTEN:-127.0.0.1:8765}"
-            web_dir="''${WEBSSH_WEB_DIR:-${webssh}}"
-            target_config="''${WEBSSH_TARGET_CONFIG:-}"
-            ssh_target="''${WEBSSH_SSH_TARGET:-}"
-            et_target="''${WEBSSH_ET_TARGET:-}"
+            listen="''${WWWET_LISTEN:-127.0.0.1:8765}"
+            web_dir="''${WWWET_WEB_DIR:-${wwwet}}"
+            target_config="''${WWWET_TARGET_CONFIG:-}"
+            ssh_target="''${WWWET_SSH_TARGET:-}"
+            et_target="''${WWWET_ET_TARGET:-}"
             extra_args=()
 
             while [ "$#" -gt 0 ]; do
@@ -80,14 +80,14 @@
                   ;;
                 -h|--help)
                   cat <<'EOF'
-Usage: webssh-standalone [options] [-- extra websockify args...]
+Usage: wwwet-standalone [options] [-- extra websockify args...]
 
 Options:
-  --listen ADDR:PORT       Listen address (default: 127.0.0.1:8765, env: WEBSSH_LISTEN)
-  --web DIR                Static assets directory (default: built-in webssh, env: WEBSSH_WEB_DIR)
-  --target-config FILE     websockify target config file (env: WEBSSH_TARGET_CONFIG)
-  --ssh-target HOST:PORT   Override localhost-ssh target (default: 127.0.0.1:22, env: WEBSSH_SSH_TARGET)
-  --et-target HOST:PORT    Override localhost-et target (default: 127.0.0.1:2022, env: WEBSSH_ET_TARGET)
+  --listen ADDR:PORT       Listen address (default: 127.0.0.1:8765, env: WWWET_LISTEN)
+  --web DIR                Static assets directory (default: built-in wwwet, env: WWWET_WEB_DIR)
+  --target-config FILE     websockify target config file (env: WWWET_TARGET_CONFIG)
+  --ssh-target HOST:PORT   Override localhost-ssh target (default: 127.0.0.1:22, env: WWWET_SSH_TARGET)
+  --et-target HOST:PORT    Override localhost-et target (default: 127.0.0.1:2022, env: WWWET_ET_TARGET)
   -h, --help               Show this help
 EOF
                   exit 0
@@ -137,15 +137,15 @@ EOF
           '';
         };
         dev = pkgs.writeShellApplication {
-          name = "webssh-dev";
+          name = "wwwet-dev";
           runtimeInputs = [ pkgs.nodejs_22 ];
           text = ''
-            host="''${WEBSSH_DEV_HOST:-127.0.0.1}"
-            port="''${WEBSSH_DEV_PORT:-5173}"
-            target_config="''${WEBSSH_TARGET_CONFIG:-}"
-            ssh_target="''${WEBSSH_SSH_TARGET:-}"
-            et_target="''${WEBSSH_ET_TARGET:-}"
-            ws_target="''${WEBSSH_WS_TARGET:-}"
+            host="''${WWWET_DEV_HOST:-127.0.0.1}"
+            port="''${WWWET_DEV_PORT:-5173}"
+            target_config="''${WWWET_TARGET_CONFIG:-}"
+            ssh_target="''${WWWET_SSH_TARGET:-}"
+            et_target="''${WWWET_ET_TARGET:-}"
+            ws_target="''${WWWET_WS_TARGET:-}"
             extra_args=()
 
             while [ "$#" -gt 0 ]; do
@@ -176,17 +176,17 @@ EOF
                   ;;
                 -h|--help)
                   cat <<'EOF'
-Usage: webssh-dev [options] [-- extra vite args...]
+Usage: wwwet-dev [options] [-- extra vite args...]
 
 Starts the Vite dev server with auto-reload and built-in /ws TCP bridge.
 
 Options:
-  --host HOST              Listen host (default: 127.0.0.1, env: WEBSSH_DEV_HOST)
-  --port PORT              Listen port (default: 5173, env: WEBSSH_DEV_PORT)
-  --target-config FILE     websockify-format target config file (env: WEBSSH_TARGET_CONFIG)
-  --ssh-target HOST:PORT   Override localhost-ssh target (default: 127.0.0.1:22, env: WEBSSH_SSH_TARGET)
-  --et-target HOST:PORT    Override localhost-et target (default: 127.0.0.1:2022, env: WEBSSH_ET_TARGET)
-  --ws-target URL          Proxy /ws to an external websockify URL (env: WEBSSH_WS_TARGET)
+  --host HOST              Listen host (default: 127.0.0.1, env: WWWET_DEV_HOST)
+  --port PORT              Listen port (default: 5173, env: WWWET_DEV_PORT)
+  --target-config FILE     websockify-format target config file (env: WWWET_TARGET_CONFIG)
+  --ssh-target HOST:PORT   Override localhost-ssh target (default: 127.0.0.1:22, env: WWWET_SSH_TARGET)
+  --et-target HOST:PORT    Override localhost-et target (default: 127.0.0.1:2022, env: WWWET_ET_TARGET)
+  --ws-target URL          Proxy /ws to an external websockify URL (env: WWWET_WS_TARGET)
   -h, --help               Show this help
 EOF
                   exit 0
@@ -208,12 +208,12 @@ EOF
               exit 1
             fi
 
-            export WEBSSH_DEV_HOST="$host"
-            export WEBSSH_DEV_PORT="$port"
-            [ -n "$target_config" ] && export WEBSSH_TARGET_CONFIG="$target_config"
-            [ -n "$ssh_target" ] && export WEBSSH_SSH_TARGET="$ssh_target"
-            [ -n "$et_target" ] && export WEBSSH_ET_TARGET="$et_target"
-            [ -n "$ws_target" ] && export WEBSSH_WS_TARGET="$ws_target"
+            export WWWET_DEV_HOST="$host"
+            export WWWET_DEV_PORT="$port"
+            [ -n "$target_config" ] && export WWWET_TARGET_CONFIG="$target_config"
+            [ -n "$ssh_target" ] && export WWWET_SSH_TARGET="$ssh_target"
+            [ -n "$et_target" ] && export WWWET_ET_TARGET="$et_target"
+            [ -n "$ws_target" ] && export WWWET_WS_TARGET="$ws_target"
 
             exec ./node_modules/.bin/vite "''${extra_args[@]}"
           '';
@@ -221,8 +221,8 @@ EOF
       in
       {
         packages = {
-          default = webssh;
-          webssh = webssh;
+          default = wwwet;
+          wwwet = wwwet;
           standalone = standalone;
           dev = dev;
         };
@@ -230,15 +230,15 @@ EOF
         apps = {
           default = {
             type = "app";
-            program = "${standalone}/bin/webssh-standalone";
+            program = "${standalone}/bin/wwwet-standalone";
           };
           standalone = {
             type = "app";
-            program = "${standalone}/bin/webssh-standalone";
+            program = "${standalone}/bin/wwwet-standalone";
           };
           dev = {
             type = "app";
-            program = "${dev}/bin/webssh-dev";
+            program = "${dev}/bin/wwwet-dev";
           };
         };
 

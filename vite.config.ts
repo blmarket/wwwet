@@ -42,7 +42,7 @@ function parseHostPort(raw: string): TcpTarget | null {
 
 function loadTargetMap(): Map<string, TcpTarget> {
   const targets = new Map<string, TcpTarget>();
-  const configPath = process.env.WEBSSH_TARGET_CONFIG;
+  const configPath = process.env.WWWET_TARGET_CONFIG;
 
   if (configPath) {
     const content = fs.readFileSync(configPath, 'utf8');
@@ -60,8 +60,8 @@ function loadTargetMap(): Map<string, TcpTarget> {
     return targets;
   }
 
-  const sshTarget = parseHostPort(process.env.WEBSSH_SSH_TARGET || '127.0.0.1:22');
-  const etTarget = parseHostPort(process.env.WEBSSH_ET_TARGET || '127.0.0.1:2022');
+  const sshTarget = parseHostPort(process.env.WWWET_SSH_TARGET || '127.0.0.1:22');
+  const etTarget = parseHostPort(process.env.WWWET_ET_TARGET || '127.0.0.1:2022');
   if (sshTarget) targets.set('localhost-ssh', sshTarget);
   if (etTarget) targets.set('localhost-et', etTarget);
   return targets;
@@ -242,9 +242,9 @@ function bridgeWebSocketToTcp(
   socket.on('error', cleanup);
 }
 
-function websshDevServerPlugin(useBuiltinWsBridge: boolean): Plugin {
+function wwwetDevServerPlugin(useBuiltinWsBridge: boolean): Plugin {
   return {
-    name: 'webssh-dev-server',
+    name: 'wwwet-dev-server',
     apply: 'serve',
     configureServer(server) {
       const publicDir = path.resolve(server.config.publicDir);
@@ -288,13 +288,13 @@ function websshDevServerPlugin(useBuiltinWsBridge: boolean): Plugin {
   };
 }
 
-const wsTarget = process.env.WEBSSH_WS_TARGET;
+const wsTarget = process.env.WWWET_WS_TARGET;
 
 export default defineConfig({
-  plugins: [websshDevServerPlugin(!wsTarget)],
+  plugins: [wwwetDevServerPlugin(!wsTarget)],
   server: {
-    host: process.env.WEBSSH_DEV_HOST || '127.0.0.1',
-    port: Number(process.env.WEBSSH_DEV_PORT || 5173),
+    host: process.env.WWWET_DEV_HOST || '127.0.0.1',
+    port: Number(process.env.WWWET_DEV_PORT || 5173),
     proxy: wsTarget
       ? {
           '/ws': {

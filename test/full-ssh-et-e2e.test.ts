@@ -101,7 +101,7 @@ function createSimulatedWebAuthnSigner({
   qBytes.set(Buffer.from(jwk.y!, 'base64url'), 33);
 
   const publicKeyBlob = buildSkEcdsaPublicKeyBlob(qBytes, rpId);
-  const authorizedKeysLine = formatAuthorizedKeysLine(qBytes, rpId, 'test@webssh');
+  const authorizedKeysLine = formatAuthorizedKeysLine(qBytes, rpId, 'test@wwwet');
   let signCount = 1;
 
   return {
@@ -137,18 +137,18 @@ function createSimulatedWebAuthnSigner({
 
 test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal bootstrap -> ET session -> disconnect -> silent ET recovery', async (t) => {
   const etserverBin = findBin('etserver', 'nixpkgs#eternal-terminal');
-  const standaloneBin = findBin('webssh-standalone', '.#standalone', 'WEBSSH_STANDALONE');
+  const standaloneBin = findBin('wwwet-standalone', '.#standalone', 'WWWET_STANDALONE');
   const websockifyBin = standaloneBin
     ? null
     : findBin('websockify', 'nixpkgs#python3Packages.websockify');
   if (!etserverBin || (!standaloneBin && !websockifyBin)) {
-    t.skip('eternal-terminal or webssh-standalone/websockify not available');
+    t.skip('eternal-terminal or wwwet-standalone/websockify not available');
     return;
   }
   const etBinDir = path.dirname(etserverBin);
   const distDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../dist');
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-full-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wwwet-full-'));
   const sshdPort = await getFreePort();
   const etPort = await getFreePort();
   const wsPort = await getFreePort();
