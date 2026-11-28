@@ -1,6 +1,4 @@
 import '@xterm/xterm/css/xterm.css';
-import '@fontsource/jetbrains-mono/400.css';
-import '@fontsource/jetbrains-mono/700.css';
 import './style.css';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -98,7 +96,7 @@ function wsUrlForToken(wsPath: string, token: string): string {
 
 // Initialize xterm.js
 const term = new Terminal({
-  fontFamily: "'JetBrains Mono', monospace",
+  fontFamily: "'Fira Code', monospace",
   fontSize: 14,
   cursorBlink: true,
   allowProposedApi: true,
