@@ -1,8 +1,25 @@
 # webssh
 
-Static-only browser SSH (hardware WebAuthn) + Eternal Terminal client over `websockify`.
+webauthn-based SSH web client
 
-Authenticates directly to `sshd` via hardware WebAuthn (`webauthn-sk-ecdsa-sha2-nistp256@openssh.com`), bootstraps `etterminal`, and holds an E2E-encrypted Eternal Terminal session in the browser.
+## Security
+
+To ensure maximum security, this assumes you have security token, and
+only use it for authentication. You're required to follow security best
+practices, such as:
+
+- Check server fingerprint is known one
+
+If it's broken, it means one or more of below:
+
+- Client's security token is insecure so your private key can be leaked out of
+  token
+- Websockify is magically broken so that it can allow (...)?
+- Ssh server is insecure so that it authenticates user without security token
+- Eternal terminal is insecure so that it allows user not validated from ssh
+  server
+- Client's browser is so insecure so that it mocks whole your security token
+  security.
 
 ## Quick Start (Nix)
 
@@ -32,3 +49,7 @@ nix build .#standalone
 ```bash
 nix develop -c npm test
 ```
+
+## License
+
+Licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`).
