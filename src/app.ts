@@ -310,7 +310,7 @@ btnReset.addEventListener('click', () => {
 
 btnRegisterKey.addEventListener('click', async () => {
   try {
-    const userName = inputUser.value.trim() || 'blmarket';
+    const userName = inputUser.value.trim() || 'anonymoususer';
     const meta = await registerWebAuthnSshKey({
       rpId: window.location.hostname,
       userName,
