@@ -11,13 +11,13 @@ import {
   createBrowserWebAuthnSigner,
   type WebAuthnKeyMeta,
 } from './lib/webauthn-ssh.ts';
-import { idbGet, idbSet, idbDelete } from './lib/idb-store.ts';
-
-const KEY_WEBAUTHN = 'webauthn_key_meta';
-const KEY_USER = 'ssh_username';
-const KEY_TARGET = 'ssh_target_id';
-const KEY_HOSTFP_PREFIX = 'ssh_host_fingerprint:';
-const KEY_FONT_SIZE = 'terminal_font_size';
+import {
+  getTargetState,
+  saveTargetState,
+  getPref,
+  setPref,
+} from './lib/idb-store.ts';
+import { checkWebsockify, type WebsockifyCheckResult } from './lib/websockify-check.ts';
 
 const DEFAULT_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 10;
@@ -28,6 +28,7 @@ const DEFAULT_TITLE = document.title;
 interface TargetConfig {
   id: string;
   label?: string;
+  user?: string;
   sshToken: string;
   etToken: string;
   etTerminalPath?: string;
@@ -85,6 +86,11 @@ const btnFullscreen = requireElement<HTMLButtonElement>('btn-fullscreen');
 const btnDisconnect = requireElement<HTMLButtonElement>('btn-disconnect');
 const btnRegisterKey = requireElement<HTMLButtonElement>('btn-register-key');
 const btnPanelConnect = requireElement<HTMLButtonElement>('btn-panel-connect');
+const wsErrorBanner = requireElement<HTMLDivElement>('ws-error-banner');
+const wsErrorTitle = requireElement<HTMLElement>('ws-error-title');
+const wsErrorList = requireElement<HTMLUListElement>('ws-error-list');
+const wsErrorHint = requireElement<HTMLParagraphElement>('ws-error-hint');
+const btnRecheckWs = requireElement<HTMLButtonElement>('btn-recheck-ws');
 
 let activeSessionLabel = '';
 
@@ -173,15 +179,90 @@ function populateTargets(selectedId: string | null): void {
   }
 }
 
-async function loadHostFpForTarget(targetId: string): Promise<void> {
-  const savedFp = await idbGet<string>(`${KEY_HOSTFP_PREFIX}${targetId}`);
-  inputHostFp.value = savedFp || '';
+function showKeyMeta(meta: WebAuthnKeyMeta | null): void {
+  if (!meta) {
+    keyBox.hidden = true;
+    keyMeta.hidden = true;
+    authKeysOut.value = '';
+    keyMeta.textContent = '';
+    return;
+  }
+  keyBox.hidden = false;
+  keyMeta.hidden = false;
+  authKeysOut.value = meta.authorizedKeysLine;
+  keyMeta.textContent = `RP ID: ${meta.rpId} • Credential ID: ${meta.credentialIdB64Url.slice(0, 20)}…`;
+}
+
+async function loadTargetConfig(target: TargetConfig): Promise<void> {
+  const state = await getTargetState(target.id);
+  inputUser.value = state?.username ?? target.user ?? '';
+  inputHostFp.value = state?.hostKeyFingerprint ?? '';
+}
+
+let wsCheckSeq = 0;
+
+function renderWebsockifyCheck(result: WebsockifyCheckResult): void {
+  if (result.ok) {
+    wsErrorBanner.hidden = true;
+    wsErrorList.innerHTML = '';
+    wsErrorHint.textContent = '';
+    return;
+  }
+
+  wsErrorTitle.textContent = result.title;
+  wsErrorList.innerHTML = '';
+  for (const err of result.errors) {
+    const li = document.createElement('li');
+    li.textContent = err;
+    wsErrorList.appendChild(li);
+  }
+  wsErrorHint.textContent = result.hint;
+  wsErrorBanner.hidden = false;
+}
+
+async function runWebsockifyCheck(): Promise<void> {
+  const seq = ++wsCheckSeq;
+  btnRecheckWs.disabled = true;
+  btnRecheckWs.textContent = 'Checking…';
+
+  const target = getSelectedTarget();
+  const result = await checkWebsockify({
+    wsOrigin: wsOrigin(),
+    wsPath: appConfig.wsPath,
+    target,
+    protocol: window.location.protocol,
+  });
+
+  if (seq !== wsCheckSeq) return;
+
+  btnRecheckWs.disabled = false;
+  btnRecheckWs.textContent = 'Retry';
+  renderWebsockifyCheck(result);
+
+  if (!result.ok) {
+    log(`Websockify check failed for ${target.label || target.id}: ${result.errors.join(' | ')}`);
+  }
 }
 
 inputTarget.addEventListener('change', async () => {
   const t = getSelectedTarget();
-  await idbSet(KEY_TARGET, t.id);
-  await loadHostFpForTarget(t.id);
+  await setPref('lastTargetId', t.id);
+  await loadTargetConfig(t);
+  void runWebsockifyCheck();
+});
+
+inputUser.addEventListener('change', async () => {
+  const t = getSelectedTarget();
+  await saveTargetState(t.id, { username: inputUser.value.trim() || undefined });
+});
+
+inputHostFp.addEventListener('change', async () => {
+  const t = getSelectedTarget();
+  await saveTargetState(t.id, { hostKeyFingerprint: inputHostFp.value.trim() || undefined });
+});
+
+btnRecheckWs.addEventListener('click', () => {
+  void runWebsockifyCheck();
 });
 
 term.onData((data) => {
@@ -194,13 +275,6 @@ const sendResize = (): void => {
 };
 window.addEventListener('resize', sendResize);
 
-function showKeyMeta(meta: WebAuthnKeyMeta | null): void {
-  if (!meta) return;
-  keyBox.hidden = false;
-  authKeysOut.value = meta.authorizedKeysLine;
-  keyMeta.textContent = `RP ID: ${meta.rpId} • Credential ID: ${meta.credentialIdB64Url.slice(0, 20)}…`;
-}
-
 let currentFontSize = DEFAULT_FONT_SIZE;
 
 function applyFontSize(size: number, persist = true): void {
@@ -210,7 +284,7 @@ function applyFontSize(size: number, persist = true): void {
   btnFontReset.textContent = `${clamped}px`;
   sendResize();
   if (persist) {
-    void idbSet(KEY_FONT_SIZE, clamped);
+    void setPref('terminalFontSize', clamped);
   }
 }
 
@@ -280,21 +354,21 @@ function createEtCallbacks(): Pick<
 }
 
 async function connectFresh(): Promise<void> {
+  const target = getSelectedTarget();
   const user = inputUser.value.trim();
   if (!user) {
     log('Please enter an SSH username first.');
     return;
   }
-  await idbSet(KEY_USER, user);
 
-  const keyMetaStored = await idbGet<WebAuthnKeyMeta>(KEY_WEBAUTHN);
+  const keyMetaStored = await getPref('webauthnKey');
   if (!keyMetaStored) {
     log('No hardware WebAuthn key registered yet. Click "Register Hardware WebAuthn Key" first.');
     return;
   }
 
-  const target = getSelectedTarget();
-  await idbSet(KEY_TARGET, target.id);
+  await setPref('lastTargetId', target.id);
+  await saveTargetState(target.id, { username: user });
 
   const expectedFp = inputHostFp.value.trim() || undefined;
 
@@ -314,11 +388,11 @@ async function connectFresh(): Promise<void> {
       expectedHostKeyFingerprint: expectedFp,
     });
     if (expectedFp) {
-      await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, expectedFp);
+      await saveTargetState(target.id, { hostKeyFingerprint: expectedFp });
       log(`SSH KEX complete & host key verified (${target.id} ${fingerprint})`);
     } else {
       inputHostFp.value = fingerprint;
-      await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, fingerprint);
+      await saveTargetState(target.id, { hostKeyFingerprint: fingerprint });
       log(`SSH KEX complete & pinned host key (${target.id} ${fingerprint})`);
     }
 
@@ -341,11 +415,13 @@ async function connectFresh(): Promise<void> {
     });
     const sessionLabel = `${user}@${target.label || target.id}`;
     await attachEtClient(client, sessionLabel);
+    wsErrorBanner.hidden = true;
   } catch (err) {
     ssh.close();
     const msg = errorMessage(err);
     setStatus('error', msg);
     log(`ERROR: ${msg}`);
+    void runWebsockifyCheck();
   }
 }
 
@@ -397,45 +473,16 @@ btnDisconnect.addEventListener('click', () => {
 
 btnRegisterKey.addEventListener('click', async () => {
   try {
-    const userName = inputUser.value.trim() || 'anonymoususer';
     const meta = await registerWebAuthnSshKey({
       rpId: window.location.hostname,
-      userName,
+      userName: 'wwwet',
     });
-    await idbSet(KEY_WEBAUTHN, meta);
+    await setPref('webauthnKey', meta);
     showKeyMeta(meta);
-
-    const target = getSelectedTarget();
-    await idbSet(KEY_TARGET, target.id);
-    const existingFp = inputHostFp.value.trim();
-    if (existingFp) {
-      await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, existingFp);
-      setStatus('idle', 'Key registered');
-      log('Hardware WebAuthn P-256 key registered! Copy the authorized_keys line to your server.');
-      return;
-    }
-
-    log('Hardware WebAuthn P-256 key registered! Retrieving server host key fingerprint…');
-    const sshWsUrl = wsUrlForToken(appConfig.wsPath, target.sshToken);
-    const ssh = new SshClient({
-      wsUrl: sshWsUrl,
-      onStatus: (_s, m) => {
-        setStatus('connecting', m);
-        log(m);
-      },
-    });
-    try {
-      const fingerprint = await ssh.fetchHostKeyFingerprint();
-      await idbSet(`${KEY_HOSTFP_PREFIX}${target.id}`, fingerprint);
-      inputHostFp.value = fingerprint;
-      setStatus('idle', 'Key registered & host key pinned');
-      log(`Pinned SSH host key for ${target.id}: ${fingerprint}`);
-      log('Copy the authorized_keys line to your server and verify the pinned host key fingerprint.');
-    } catch (fpErr) {
-      const msg = `Key registered, but failed to retrieve SSH host key fingerprint for ${target.id}: ${errorMessage(fpErr)}`;
-      setStatus('error', msg);
-      log(`ERROR: ${msg}`);
-    }
+    setStatus('idle', 'Key registered');
+    log(
+      'Hardware WebAuthn P-256 key registered! Copy the authorized_keys line to your target servers.'
+    );
   } catch (err) {
     const msg = `Registration failed: ${errorMessage(err)}`;
     setStatus('error', msg);
@@ -461,16 +508,15 @@ void (async () => {
     // fall back to DEFAULT_CONFIG
   }
 
-  const savedTarget = await idbGet<string>(KEY_TARGET);
+  const savedKey = await getPref('webauthnKey');
+  showKeyMeta(savedKey);
+
+  const savedTarget = await getPref('lastTargetId');
   populateTargets(savedTarget);
-  await loadHostFpForTarget(getSelectedTarget().id);
+  await loadTargetConfig(getSelectedTarget());
+  void runWebsockifyCheck();
 
-  const savedUser = await idbGet<string>(KEY_USER);
-  if (savedUser) inputUser.value = savedUser;
-  const savedKey = await idbGet<WebAuthnKeyMeta>(KEY_WEBAUTHN);
-  if (savedKey) showKeyMeta(savedKey);
-
-  const savedFontSize = await idbGet<number>(KEY_FONT_SIZE);
+  const savedFontSize = await getPref('terminalFontSize');
   if (typeof savedFontSize === 'number') {
     applyFontSize(savedFontSize, false);
   }
@@ -487,7 +533,4 @@ void (async () => {
     });
   }
   updateFullscreenLabel();
-
-  // Purge any legacy persisted ET session key from IndexedDB
-  idbDelete('et_session_state').catch(() => {});
 })();

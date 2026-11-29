@@ -7,6 +7,13 @@
       "sshToken": "localhost-ssh",
       "etToken": "localhost-et",
       "etTerminalPath": "etterminal"
+    },
+    {
+      "id": "192.168.3.199",
+      "label": "192.168.3.199",
+      "sshToken": "remote-192-168-3-199-ssh",
+      "etToken": "remote-192-168-3-199-et",
+      "etTerminalPath": "etterminal"
     }
   ]
 }
