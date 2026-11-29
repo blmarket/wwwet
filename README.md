@@ -16,7 +16,7 @@ Most web-based SSH tools force you to run a custom backend that terminates SSH
 on the server side (introducing a trusted middleman) and/or drop your session
 the moment Wi-Fi blinks. `wwwet` avoids both:
 
-- **Zero custom server code** — Runs against stock `sshd` (8.3+), `etserver`,
+- **Zero custom server code** — Runs against stock `sshd`, `etserver`,
   and `websockify` behind a static file server like Caddy.
 - **Hardware-backed auth directly to `sshd`** — Uses native OpenSSH
   `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` (`ES256` / P-256). Private keys
@@ -49,7 +49,7 @@ flowchart LR
   subgraph Server["Your Server (Stock Services Only)"]
     Caddy["Caddy (HTTPS + Static Assets)"]
     WS["websockify (WS ↔ TCP)"]
-    SSHD["sshd :22<br/>(OpenSSH 8.3+)"]
+    SSHD["sshd :22"]
     ETD["etserver :2022"]
     Caddy -->|/ws| WS
     WS -->|localhost-ssh| SSHD
@@ -101,7 +101,7 @@ compromise one of the following:
 ## Requirements
 
 On the target server:
-- **OpenSSH `sshd` 8.3+** (for `webauthn-sk-ecdsa-sha2-nistp256@openssh.com`
+- **OpenSSH `sshd`** (with `webauthn-sk-ecdsa-sha2-nistp256@openssh.com`
   support)
 - **[Eternal Terminal](https://eternalterminal.dev/)**
 - **`websockify`** + a TLS reverse proxy such as

@@ -21,8 +21,8 @@ security keys (FIDO2 / WebAuthn / smartcards).
 
 | Product / Project | Category | Client Runtime | Security Key Auth Mechanism | Trusted Middleman? | Session Persistence (Roaming) | Server Requirements |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`wwwet`** | Direct browser SSH | Static PWA (TS + WebCrypto) | Native OpenSSH `webauthn-sk` (direct to `sshd`) | **No** (dumb TCP/WS bridge) | **Yes** (Eternal Terminal) | Stock `sshd` (8.3+) + `et` + `websockify` |
-| **`c2FmZQ/sshterm`** | Direct browser SSH | Static web app (Go WASM) | Native OpenSSH `webauthn-sk` (direct to `sshd`) | **No** (WS-to-TCP proxy) | No (drops on WS disconnect) | Stock `sshd` (8.3+) + WS proxy |
+| **`wwwet`** | Direct browser SSH | Static PWA (TS + WebCrypto) | Native OpenSSH `webauthn-sk` (direct to `sshd`) | **No** (dumb TCP/WS bridge) | **Yes** (Eternal Terminal) | Stock `sshd` + `et` + `websockify` |
+| **`c2FmZQ/sshterm`** | Direct browser SSH | Static web app (Go WASM) | Native OpenSSH `webauthn-sk` (direct to `sshd`) | **No** (WS-to-TCP proxy) | No (drops on WS disconnect) | Stock `sshd` + WS proxy |
 | **Chrome Secure Shell (`nassh`)** | Browser extension SSH | Chrome extension (WASM) | Hardware key via extension/agent bridges | **No** (optional relay) | No (unless `tmux`/`mosh` inside) | Stock `sshd` (+ optional relay) |
 | **Teleport** | Zero-trust bastion | Web UI + native `tsh` | WebAuthn to Teleport Proxy/CA → short-lived SSH cert | **Yes** (Proxy + CA) | Partial (session recording/rejoin) | Teleport cluster/agents |
 | **Cloudflare Access (Browser SSH)** | Zero-trust bastion | Browser-rendered terminal | WebAuthn to IdP/Access → short-lived SSH cert | **Yes** (Cloudflare edge + CA) | No | `cloudflared` + CA trust on `sshd` |
@@ -134,7 +134,7 @@ terminal and terminates the SSH connection on the server side.
     itself rather than only gating a fronting reverse proxy/IdP.
   - Zero custom backend web application to run and audit.
 - **Cons**:
-  - Requires OpenSSH 8.3+ (`webauthn-sk` support) on the target host and cannot
+  - Requires OpenSSH with `webauthn-sk` support on the target host and cannot
     connect to legacy SSH servers.
   - Does not integrate out of the box with existing SSO/OIDC portals (e.g.,
     Authelia, Authentik) as the sole auth layer.
