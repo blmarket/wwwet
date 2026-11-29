@@ -2,13 +2,26 @@
 
 webauthn-based SSH web client
 
+## Motivation
+
+In a world of long running agents, you need access to shell in broader client
+devices beyond traditional desktop/laptop. You'll find this useful when
+attaching to tmux(or, consider try [tiri](https://github.com/blmarket/tiri))
+and watch agents working.
+
+Or, simply my Chromebook does not have anything equivalent to eternal terminal.
+
 ## Security
 
-To ensure maximum security, this assumes you have security token, and
-only use it for authentication. You're required to follow security best
-practices, such as:
+`wwwet` requires a WebAuthn authenticator supporting P-256 (`ES256`, or
+OpenSSH's `sk-ecdsa-sha2-nistp256@openssh.com` key type). Theoretically
+no private key can leave your authenticator, and no one cannot authenticate
+without the private key.
 
-- Check server fingerprint is known one
+Still you're required to follow security best practices, such as:
+
+- Verify the SSH server's host key fingerprint is known value
+- Follow suggested server configuration to avoid potential script attack
 
 If it's broken, it means one or more of below:
 
@@ -25,7 +38,8 @@ If it's broken, it means one or more of below:
 
 ## Requirements
 
-Running sshd (port 22), et (port 2022)
+Running sshd (port 22), et (port 2022), and caddy+websockify to proxy your
+websocket to those services.
 
 ## Development
 
