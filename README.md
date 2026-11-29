@@ -1,51 +1,134 @@
 # wwwet
 
-webauthn-based SSH web client
+A direct browser SSH + [Eternal Terminal](https://eternalterminal.dev/) client
+with native WebAuthn hardware key authentication — and zero custom server code.
 
-## Motivation
+![wwwet demo: WebAuthn key registration, SSH bootstrap, attaching to a running tiri session, and Eternal Terminal resuming automatically after a network drop](docs/demo.gif)
 
-In a world of long running agents, you need access to shell in broader client
-devices beyond traditional desktop/laptop. You'll find this useful when
-attaching to tmux(or, consider try [tiri](https://github.com/blmarket/tiri))
-and watch agents working.
+## Why `wwwet`?
 
-Or, simply my Chromebook does not have anything equivalent to eternal terminal.
+In a world of long-running coding agents and remote dev boxes, you often want
+to check in on a `tmux` session (or [tiri](https://github.com/blmarket/tiri))
+from devices outside your main workstation — like a Chromebook, tablet, or
+phone where native Eternal Terminal isn't available.
 
-## Security
+Most web-based SSH tools force you to run a custom backend that terminates SSH
+on the server side (introducing a trusted middleman) and/or drop your session
+the moment Wi-Fi blinks. `wwwet` avoids both:
 
-`wwwet` requires a WebAuthn authenticator supporting P-256 (`ES256`, or
-OpenSSH's `sk-ecdsa-sha2-nistp256@openssh.com` key type). Theoretically
-no private key can leave your authenticator, and no one cannot authenticate
-without the private key.
+- **Zero custom server code** — Runs against stock `sshd` (8.3+), `etserver`,
+  and `websockify` behind a static file server like Caddy.
+- **Hardware-backed auth directly to `sshd`** — Uses native OpenSSH
+  `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` (`ES256` / P-256). Private keys
+  never leave your security key or device secure enclave.
+- **True end-to-end encryption** — Both SSH (`curve25519-sha256` /
+  `aes256-gcm@openssh.com`) and Eternal Terminal (`xsalsa20poly1305`) terminate
+  inside the browser. `websockify` is just a dumb TCP-to-WebSocket pipe.
+- **Session roaming** — Backed by Eternal Terminal, so sessions survive network
+  switches, sleep/wake cycles, and flaky mobile connections.
+- **Lightweight static PWA** — Pure TypeScript + WebCrypto + `xterm.js` (no
+  heavy Go/C WASM runtime), installable as a standalone web app.
 
-Still you're required to follow security best practices, such as:
+See [docs/market-comparison.md](docs/market-comparison.md) for a detailed
+comparison against `sshterm`, Chrome Secure Shell (`nassh`), Teleport,
+Cloudflare Access, Tailscale SSH, and self-hosted web terminals.
 
-- Verify the SSH server's host key fingerprint is known value
-- Follow suggested server configuration to avoid potential script attack
+## How It Works
 
-If it's broken, it means one or more of below:
+```mermaid
+flowchart LR
+  subgraph Browser["Browser (Static PWA)"]
+    UI["xterm.js"]
+    SSH["SSH-2 Client<br/>(WebCrypto + WebAuthn)"]
+    ET["ET Client<br/>(XSalsa20-Poly1305)"]
+    Key["FIDO2 / Passkey<br/>(P-256)"]
+    Key -.->|Signs SSH userauth| SSH
+    UI <--> ET
+  end
 
-- Static web assets are magically compromised so that it leaks session to 3rd
-  party.
-- Websockify is magically broken so that it can allow script injection to steal
-  your session.
-- Client's security token is insecure so your private key can be leaked out of
-  token
-- SSH server is insecure so that it authenticates user without security token
-- Eternal Terminal is insecure so that it allows user not validated from ssh
-  server
-- Client's browser is so insecure so that it mocks your security token.
+  subgraph Server["Your Server (Stock Services Only)"]
+    Caddy["Caddy (HTTPS + Static Assets)"]
+    WS["websockify (WS ↔ TCP)"]
+    SSHD["sshd :22<br/>(OpenSSH 8.3+)"]
+    ETD["etserver :2022"]
+    Caddy -->|/ws| WS
+    WS -->|localhost-ssh| SSHD
+    WS -->|localhost-et| ETD
+  end
+
+  SSH ==>|"1. Auth & bootstrap etterminal"| Caddy
+  ET ==>|"2. Roaming encrypted terminal"| Caddy
+```
+
+1. **Register once**: Generate a P-256 WebAuthn credential in the browser and
+   paste the resulting `sk-ecdsa-sha2-nistp256@openssh.com` line into
+   `~/.ssh/authorized_keys` on your server.
+2. **SSH bootstrap**: On connect, `wwwet` opens an E2E-encrypted SSH-2
+   connection through `websockify` to `sshd`, verifies your pinned host key
+   fingerprint, authenticates with your hardware key, and launches `etterminal`
+   to obtain a one-time session ID and passkey.
+3. **Roaming terminal**: `wwwet` disconnects SSH and attaches directly to
+   `etserver` over a second WebSocket. If your network drops, Eternal Terminal
+   automatically reconnects and catches up seamlessly.
+
+## Security Model
+
+`wwwet` requires a WebAuthn authenticator supporting P-256 (`ES256`, OpenSSH's
+`sk-ecdsa-sha2-nistp256@openssh.com`). Private keys never leave your
+authenticator, and `sshd` cryptographically verifies the hardware signature on
+every new session bootstrap.
+
+**Best practices you should still follow:**
+- **Pin your SSH host key fingerprint** (`SHA256:...`) in the UI to prevent
+  MITM attacks.
+- **Serve over HTTPS** with the strict Content Security Policy (CSP) headers
+  shown in the [Caddy deployment](#deployment-with-caddy) section below
+  (WebAuthn also requires a secure context outside `localhost`).
+
+**Threat model — what would it take to compromise a session?**
+
+Because there is no custom backend terminating SSH, an attacker would have to
+compromise one of the following:
+
+- The static web assets served to your browser (e.g., tampering with JS to
+  exfiltrate the session).
+- `websockify` or the reverse proxy in a way that allows script injection into
+  the origin.
+- Your WebAuthn authenticator / secure enclave (leaking the private key) or
+  your browser (spoofing WebAuthn).
+- `sshd` or `etserver` itself (bypassing authentication).
 
 ## Requirements
 
-Running sshd (port 22), et (port 2022), and caddy+websockify to proxy your
-websocket to those services.
+On the target server:
+- **OpenSSH `sshd` 8.3+** (for `webauthn-sk-ecdsa-sha2-nistp256@openssh.com`
+  support)
+- **[Eternal Terminal](https://eternalterminal.dev/)**
+- **`websockify`** + a TLS reverse proxy such as
+  **[Caddy](https://caddyserver.com/)** (for production HTTPS)
 
-## Development
+On the client:
+- A modern browser with WebCrypto and WebAuthn support
+- A P-256 WebAuthn authenticator (Tested on YubiKey / FIDO2 key, Touch ID, iPad)
 
-Run the auto-reloading Vite dev server (reloads automatically on changes to `src/`, `index.html`, and `public/`, and bridges `/ws?token=...` to `localhost-ssh` / `localhost-et`):
+## Quick Start
+
+### Try locally (Nix)
+
+Run a standalone `websockify` server with bundled static assets pointing at local `sshd` (`127.0.0.1:22`) and `etserver` (`127.0.0.1:2022`):
 
 ```bash
+nix run . -- --listen 127.0.0.1:8765
+```
+
+Open `http://localhost:8765`, click **1. Register Hardware WebAuthn Key (P-256)**, add the printed key to `~/.ssh/authorized_keys`, enter your username and host key fingerprint, and click **2. Connect via Hardware Key**.
+
+### Local Development
+
+Start the auto-reloading Vite dev server (includes a built-in `/ws?token=...` bridge to `localhost-ssh` and `localhost-et`):
+
+```bash
+npm install
 npm run dev
 ```
 
@@ -57,33 +140,31 @@ nix run .#dev
 
 Then open `http://127.0.0.1:5173`.
 
-Optional environment variables:
+<details>
+<summary>Optional development environment variables</summary>
 
 - `WWWET_DEV_HOST` / `WWWET_DEV_PORT`: Listen host and port (default: `127.0.0.1:5173`)
 - `WWWET_SSH_TARGET` / `WWWET_ET_TARGET`: Override default `localhost-ssh` (`127.0.0.1:22`) and `localhost-et` (`127.0.0.1:2022`) targets
 - `WWWET_TARGET_CONFIG`: Path to a `websockify` `TokenFile` (`token: host:port` lines)
 - `WWWET_WS_TARGET`: Proxy `/ws` to an external `websockify` server (e.g. `http://127.0.0.1:8765`) instead of using the built-in TCP bridge
 
-## Quick Start (Nix)
-
-Run the standalone `websockify` server with bundled static assets:
-
-```bash
-nix run . -- --listen 127.0.0.1:8765
-```
-
-Then open `http://localhost:8765`.
+</details>
 
 ## Deployment with Caddy
 
-WebAuthn requires a secure context (HTTPS outside of `localhost`). In production,
-you can run `websockify` on loopback and let [Caddy](https://caddyserver.com/)
-handle TLS, security headers, static assets, and WebSocket proxying.
+WebAuthn requires HTTPS outside of `localhost`. In production, bind `websockify` to loopback and let [Caddy](https://caddyserver.com/) handle TLS, security headers, static assets, and WebSocket proxying.
 
-### 1. Run `websockify`
+### 1. Build the static assets
 
-Create a target config file (e.g. `websockify-targets.conf`) matching the tokens
-in `public/config.json`:
+```bash
+npm run build
+```
+
+This outputs the static bundle to `dist/`. Configure your target list in [`public/config.json`](public/config.json) (or edit `dist/config.json` after building).
+
+### 2. Run `websockify`
+
+Create a target config file (e.g. `websockify-targets.conf`) matching the tokens in `public/config.json`:
 
 ```text
 localhost-ssh: 127.0.0.1:22
@@ -96,7 +177,7 @@ Start `websockify` bound to loopback:
 websockify --target-config /path/to/websockify-targets.conf 127.0.0.1:8765
 ```
 
-### 2. Configure Caddy
+### 3. Configure Caddy
 
 `Caddyfile`:
 
@@ -119,10 +200,7 @@ ssh.example.com {
 }
 ```
 
-### NixOS Example
-
-If you add this repository as a flake input named `wwwet`, you can configure
-Caddy and `websockify` in NixOS like this:
+If you add this repository as a flake input named `wwwet`, you can configure Caddy and `websockify` in NixOS like this:
 
 ```nix
 { pkgs, wwwet, ... }:
