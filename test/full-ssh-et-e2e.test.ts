@@ -193,6 +193,7 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
   const sshdBin = execFileSync('which', ['sshd'], { encoding: 'utf8' }).trim();
   const sshdProc = spawn(sshdBin, ['-D', '-e', '-f', sshdConfigPath], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
   });
 
   const etserverProc = spawn(
@@ -209,7 +210,7 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
       '--verbose',
       '1',
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] }
+    { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
   );
 
   const serverProc = standaloneBin
@@ -223,7 +224,7 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
           '--target-config',
           targetsPath,
         ],
-        { stdio: ['ignore', 'pipe', 'pipe'] }
+        { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
       )
     : spawn(
         websockifyBin!,
@@ -237,7 +238,7 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
           targetsPath,
           `127.0.0.1:${wsPort}`,
         ],
-        { stdio: ['ignore', 'pipe', 'pipe'] }
+        { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
       );
 
   let etLogs = '';
@@ -383,9 +384,20 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
   } finally {
     ssh?.close();
     etClient?.close();
-    serverProc.kill('SIGKILL');
-    sshdProc.kill('SIGKILL');
-    etserverProc.kill('SIGKILL');
+    for (const proc of [serverProc, sshdProc, etserverProc]) {
+      if (proc.pid) {
+        try {
+          process.kill(-proc.pid, 'SIGKILL');
+        } catch {
+          proc.kill('SIGKILL');
+        }
+      } else {
+        proc.kill('SIGKILL');
+      }
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
+      proc.unref();
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
