@@ -18,6 +18,7 @@ import {
   setPref,
 } from './lib/idb-store.ts';
 import { checkWebsockify, type WebsockifyCheckResult } from './lib/websockify-check.ts';
+import { bindVisualViewport } from './lib/viewport.ts';
 
 const DEFAULT_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 10;
@@ -339,11 +340,19 @@ term.onData((data) => {
   if (etClient) etClient.sendInput(data);
 });
 
-const sendResize = (): void => {
+let lastSentCols = 0;
+let lastSentRows = 0;
+
+const sendResize = (force = false): void => {
   fitAddon.fit();
-  if (etClient) etClient.resize(term.cols, term.rows);
+  if (etClient && (force || term.cols !== lastSentCols || term.rows !== lastSentRows)) {
+    lastSentCols = term.cols;
+    lastSentRows = term.rows;
+    etClient.resize(term.cols, term.rows);
+  }
 };
-window.addEventListener('resize', sendResize);
+bindVisualViewport(() => sendResize());
+sendResize();
 
 let currentFontSize = DEFAULT_FONT_SIZE;
 
@@ -390,13 +399,14 @@ async function attachEtClient(client: EtClient, sessionLabel: string): Promise<v
     }
     throw err;
   }
-  fitAddon.fit();
-  client.resize(term.cols, term.rows);
+  sendResize(true);
   term.focus();
 }
 
 function detachEtClient(): void {
   activeSessionLabel = '';
+  lastSentCols = 0;
+  lastSentRows = 0;
   setPopoverOpen(false);
   sessionHud.hidden = true;
   panel.hidden = false;
