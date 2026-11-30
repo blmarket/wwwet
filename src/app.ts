@@ -330,6 +330,8 @@ function detachEtClient(): void {
   setPopoverOpen(false);
   sessionHud.hidden = true;
   panel.hidden = false;
+  term.blur();
+  term.reset();
   document.title = DEFAULT_TITLE;
 }
 
