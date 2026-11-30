@@ -349,6 +349,90 @@ test('integration: IDB v1->v2 migration, shared public keys, and per-target SSH 
     assert.equal(initial.orderOk, true);
     assert.equal(initial.connectAlignedRight, true);
 
+    // 2b. Verify one-tap Copy button (navigator.clipboard and execCommand fallback) and tap-to-select textarea
+    const copyViaClipboard = await cdp.evaluate<{
+      copiedText: string | null;
+      buttonText: string;
+      hasCopiedClass: boolean;
+      logHasCopied: boolean;
+    }>(`(async () => {
+      let captured = null;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            captured = text;
+          },
+        },
+      });
+      const btn = document.getElementById('btn-copy-key');
+      btn.click();
+      await new Promise((r) => setTimeout(r, 50));
+      return {
+        copiedText: captured,
+        buttonText: btn.textContent?.trim() || '',
+        hasCopiedClass: btn.classList.contains('copied'),
+        logHasCopied: (document.getElementById('log-box')?.textContent || '').includes('Copied public key to clipboard.'),
+      };
+    })()`);
+    assert.equal(copyViaClipboard.copiedText, initial.authKeys);
+    assert.equal(copyViaClipboard.buttonText, 'Copied!');
+    assert.equal(copyViaClipboard.hasCopiedClass, true);
+    assert.equal(copyViaClipboard.logHasCopied, true);
+
+    const copyViaFallback = await cdp.evaluate<{
+      execCommandCalled: boolean;
+      selectedText: string;
+      buttonText: string;
+      readOnlyPreserved: boolean;
+    }>(`(async () => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new Error('NotAllowedError');
+          },
+        },
+      });
+      let execCommandCalled = false;
+      let selectedText = '';
+      const origExecCommand = document.execCommand?.bind(document);
+      document.execCommand = (cmd) => {
+        if (cmd === 'copy') {
+          execCommandCalled = true;
+          const el = document.getElementById('authkeys-out');
+          selectedText = el.value.slice(el.selectionStart, el.selectionEnd);
+          return true;
+        }
+        return origExecCommand ? origExecCommand(cmd) : false;
+      };
+      const btn = document.getElementById('btn-copy-key');
+      btn.textContent = 'Copy';
+      btn.classList.remove('copied');
+      btn.click();
+      await new Promise((r) => setTimeout(r, 50));
+      const el = document.getElementById('authkeys-out');
+      return {
+        execCommandCalled,
+        selectedText,
+        buttonText: btn.textContent?.trim() || '',
+        readOnlyPreserved: el.readOnly,
+      };
+    })()`);
+    assert.equal(copyViaFallback.execCommandCalled, true);
+    assert.equal(copyViaFallback.selectedText, initial.authKeys);
+    assert.equal(copyViaFallback.buttonText, 'Copied!');
+    assert.equal(copyViaFallback.readOnlyPreserved, true);
+
+    const tapSelect = await cdp.evaluate<{ start: number; end: number; len: number }>(`(() => {
+      const el = document.getElementById('authkeys-out');
+      el.setSelectionRange(0, 0);
+      el.click();
+      return { start: el.selectionStart, end: el.selectionEnd, len: el.value.length };
+    })()`);
+    assert.equal(tapSelect.start, 0);
+    assert.equal(tapSelect.end, tapSelect.len);
+
     // Verify IDB schema was upgraded to v2 and legacy kv store was removed
     const dbSchema = await cdp.evaluate<{ version: number; stores: string[] }>(`(async () => {
       return new Promise((resolve, reject) => {

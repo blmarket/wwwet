@@ -75,7 +75,10 @@
       </div>
 
       <div id="key-box" class="key-box" hidden>
-        <label for="authkeys-out">Add this line to <code>~/.ssh/authorized_keys</code> on the server:</label>
+        <div class="key-box-header">
+          <label for="authkeys-out">Add this line to <code>~/.ssh/authorized_keys</code> on the server:</label>
+          <button id="btn-copy-key" type="button" class="key-copy-btn" title="Copy public key to clipboard">Copy</button>
+        </div>
         <textarea id="authkeys-out" readonly rows="3"></textarea>
       </div>
 

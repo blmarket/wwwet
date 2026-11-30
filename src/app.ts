@@ -76,6 +76,7 @@ const inputTarget = requireElement<HTMLSelectElement>('input-target');
 const inputUser = requireElement<HTMLInputElement>('input-user');
 const inputHostFp = requireElement<HTMLInputElement>('input-hostfp');
 const keyBox = requireElement<HTMLDivElement>('key-box');
+const btnCopyKey = requireElement<HTMLButtonElement>('btn-copy-key');
 const authKeysOut = requireElement<HTMLTextAreaElement>('authkeys-out');
 const keyMeta = requireElement<HTMLDivElement>('key-meta');
 const logBox = requireElement<HTMLPreElement>('log-box');
@@ -179,7 +180,50 @@ function populateTargets(selectedId: string | null): void {
   }
 }
 
+let copyFeedbackTimer: number | null = null;
+
+function resetCopyButton(): void {
+  if (copyFeedbackTimer !== null) {
+    window.clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = null;
+  }
+  btnCopyKey.textContent = 'Copy';
+  btnCopyKey.classList.remove('copied');
+}
+
+async function copyTextToClipboard(
+  text: string,
+  fallbackEl: HTMLTextAreaElement
+): Promise<boolean> {
+  if (!text) return false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall through to execCommand fallback
+    }
+  }
+  const wasReadOnly = fallbackEl.readOnly;
+  try {
+    fallbackEl.readOnly = false;
+    fallbackEl.focus({ preventScroll: true });
+    fallbackEl.select();
+    fallbackEl.setSelectionRange(0, text.length);
+    const copied = document.execCommand('copy');
+    if (copied) {
+      fallbackEl.blur();
+    }
+    return copied;
+  } catch {
+    return false;
+  } finally {
+    fallbackEl.readOnly = wasReadOnly;
+  }
+}
+
 function showKeyMeta(meta: WebAuthnKeyMeta | null): void {
+  resetCopyButton();
   if (!meta) {
     keyBox.hidden = true;
     keyMeta.hidden = true;
@@ -263,6 +307,32 @@ inputHostFp.addEventListener('change', async () => {
 
 btnRecheckWs.addEventListener('click', () => {
   void runWebsockifyCheck();
+});
+
+btnCopyKey.addEventListener('click', async () => {
+  const text = authKeysOut.value.trim();
+  if (!text) return;
+  const ok = await copyTextToClipboard(text, authKeysOut);
+  if (ok) {
+    resetCopyButton();
+    btnCopyKey.textContent = 'Copied!';
+    btnCopyKey.classList.add('copied');
+    log('Copied public key to clipboard.');
+    copyFeedbackTimer = window.setTimeout(() => {
+      resetCopyButton();
+    }, 2000);
+  } else {
+    authKeysOut.focus({ preventScroll: true });
+    authKeysOut.select();
+    authKeysOut.setSelectionRange(0, authKeysOut.value.length);
+    log('Could not copy automatically; public key selected for manual copy.');
+  }
+});
+
+authKeysOut.addEventListener('click', () => {
+  if (!authKeysOut.value) return;
+  authKeysOut.select();
+  authKeysOut.setSelectionRange(0, authKeysOut.value.length);
 });
 
 term.onData((data) => {

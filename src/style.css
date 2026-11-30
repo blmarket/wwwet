@@ -345,6 +345,23 @@ input, select, textarea {
   margin-bottom: 12px;
 }
 
+.key-box-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.key-copy-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.key-copy-btn.copied {
+  border-color: #2ea043;
+  color: #3fb950;
+}
+
 .key-box[hidden],
 .key-meta[hidden] {
   display: none;
