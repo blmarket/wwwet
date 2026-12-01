@@ -1,11 +1,11 @@
 # wwwet
 
-A direct browser SSH + [Eternal Terminal](https://eternalterminal.dev/) client
-with native WebAuthn hardware key authentication — and zero custom server code.
+A quite secure web based [et](https://eternalterminal.dev) client, as it uses
+your hardware backed key for auth + zero-code, config only server setup.
 
 ![wwwet demo: WebAuthn key registration, SSH bootstrap, attaching to a running tiri session, and Eternal Terminal resuming automatically after a network drop](docs/demo.gif)
 
-## Why `wwwet`?
+## Motivation - why `wwwet`?
 
 In a world of long-running coding agents and remote dev boxes, you often want
 to check in on a `tmux` session (or [tiri](https://github.com/blmarket/tiri))
@@ -14,7 +14,7 @@ phone where native Eternal Terminal isn't available.
 
 Most web-based SSH tools force you to run a custom backend that terminates SSH
 on the server side (introducing a trusted middleman) and/or drop your session
-the moment Wi-Fi blinks. `wwwet` avoids both:
+the moment Wi-Fi blinks. `wwwet` avoids both.
 
 - **Zero custom server code** — Runs against stock `sshd`, `etserver`,
   and `websockify` behind a static file server like Caddy.
