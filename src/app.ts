@@ -4,6 +4,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
+import { ImageAddon } from '@xterm/addon-image';
 import { SshClient, bootstrapEtOverSsh } from './lib/ssh-client.ts';
 import { EtClient } from './lib/et-client.ts';
 import {
@@ -154,6 +155,13 @@ const unicode11 = new Unicode11Addon();
 term.loadAddon(unicode11);
 term.unicode.activeVersion = '11';
 term.open(requireElement<HTMLDivElement>('terminal'));
+const imageAddon = new ImageAddon({
+  enableSizeReports: true,
+  sixelSupport: true,
+  iipSupport: true,
+  kittySupport: true,
+});
+term.loadAddon(imageAddon);
 fitAddon.fit();
 
 let etClient: EtClient | null = null;
