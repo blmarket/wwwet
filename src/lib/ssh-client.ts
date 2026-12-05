@@ -1,4 +1,5 @@
 import { concatBytes } from '@noble/ciphers/utils.js';
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import {
   sshString,
   sshUint32,
@@ -63,6 +64,7 @@ export interface SshConnectOptions {
 export interface SshConnectResult {
   fingerprint: string;
   serverVersion: string;
+  kexAlgorithm: string;
 }
 
 export interface SshExecResult {
@@ -208,8 +210,9 @@ async function verifyHostKeySignature(
 /**
  * Minimal browser-compatible SSHv2 client over WebSocket (/ws/ssh -> sshd:22).
  *
- * Algorithms (all native WebCrypto):
- * - KEX: curve25519-sha256, ecdh-sha2-nistp256
+ * Algorithms:
+ * - KEX: mlkem768x25519-sha256, mlkem768nistp256-sha256 (post-quantum hybrid),
+ *        curve25519-sha256, curve25519-sha256@libssh.org, ecdh-sha2-nistp256
  * - Host keys: ssh-ed25519, ecdsa-sha2-nistp256
  * - Cipher: aes256-gcm@openssh.com
  * - Userauth: publickey (including webauthn-sk-ecdsa-sha2-nistp256@openssh.com)
@@ -228,6 +231,7 @@ export class SshClient {
   private encrypted = false;
   hostKeyFingerprint: string | null = null;
   hostKeyBlob: Uint8Array<ArrayBuffer> | null = null;
+  kexAlgorithm: string | null = null;
 
   constructor({
     wsUrl,
@@ -369,8 +373,10 @@ export class SshClient {
       }
     }
 
-    // 2. KEXINIT
+    // 2. KEXINIT (prefer post-quantum hybrid KEX, fall back to classical ECDH)
     const clientKexAlgs = [
+      'mlkem768x25519-sha256',
+      'mlkem768nistp256-sha256',
       'curve25519-sha256',
       'curve25519-sha256@libssh.org',
       'ecdh-sha2-nistp256',
@@ -409,18 +415,28 @@ export class SshClient {
       );
     }
 
-    // 3. Key exchange (X25519 or ECDH P-256)
-    const isX25519 = chosenKex.startsWith('curve25519-sha256');
+    this.kexAlgorithm = chosenKex;
+
+    // 3. Key exchange (ML-KEM-768 hybrid or classical X25519 / ECDH P-256)
+    const isMlKemHybrid = chosenKex.startsWith('mlkem768');
+    const isX25519 =
+      chosenKex === 'mlkem768x25519-sha256' || chosenKex.startsWith('curve25519-sha256');
     const kexKeyAlgo: AlgorithmIdentifier | EcKeyGenParams = isX25519
       ? { name: 'X25519' }
       : { name: 'ECDH', namedCurve: 'P-256' };
     const ecdhPair = (await crypto.subtle.generateKey(kexKeyAlgo, true, [
       'deriveBits',
     ])) as CryptoKeyPair;
-    const qClient = new Uint8Array(await crypto.subtle.exportKey('raw', ecdhPair.publicKey));
-    await this._sendPacket(
-      concatBytes(new Uint8Array([SSH_MSG.KEX_ECDH_INIT]), sshString(qClient))
+    const classicalClientPub = new Uint8Array(
+      await crypto.subtle.exportKey('raw', ecdhPair.publicKey)
     );
+
+    const mlkemKeys = isMlKemHybrid ? ml_kem768.keygen() : null;
+    const cInit = mlkemKeys
+      ? concatBytes(mlkemKeys.publicKey, classicalClientPub)
+      : classicalClientPub;
+
+    await this._sendPacket(concatBytes(new Uint8Array([SSH_MSG.KEX_ECDH_INIT]), sshString(cInit)));
 
     const reply = await this._readPacket();
     if (reply[0] !== SSH_MSG.KEX_ECDH_REPLY) {
@@ -428,11 +444,34 @@ export class SshClient {
     }
     const rr = new SshReader(reply.subarray(1));
     const hostKeyBlob = rr.readStringBytes();
-    const qServer = rr.readStringBytes();
+    const sReply = rr.readStringBytes();
     const sigBlob = rr.readStringBytes();
 
-    const serverEcdhPub = await crypto.subtle.importKey('raw', qServer, kexKeyAlgo, false, []);
-    const sharedSecret = new Uint8Array(
+    let serverClassicalPub: Uint8Array<ArrayBuffer>;
+    let kPq: Uint8Array | null = null;
+    if (mlkemKeys) {
+      const ctLen = ml_kem768.lengths.cipherText ?? 1088;
+      const expectedClassicalLen = isX25519 ? 32 : 65;
+      if (sReply.length !== ctLen + expectedClassicalLen) {
+        throw new Error(
+          `Invalid ${chosenKex} server reply length: expected ${ctLen + expectedClassicalLen}, got ${sReply.length}`
+        );
+      }
+      const mlkemCt = sReply.subarray(0, ctLen);
+      serverClassicalPub = sReply.slice(ctLen);
+      kPq = ml_kem768.decapsulate(mlkemCt, mlkemKeys.secretKey);
+    } else {
+      serverClassicalPub = sReply;
+    }
+
+    const serverEcdhPub = await crypto.subtle.importKey(
+      'raw',
+      serverClassicalPub,
+      kexKeyAlgo,
+      false,
+      []
+    );
+    const classicalSharedSecret = new Uint8Array(
       await crypto.subtle.deriveBits(
         isX25519
           ? ({ name: 'X25519', public: serverEcdhPub } as EcdhKeyDeriveParams)
@@ -441,7 +480,15 @@ export class SshClient {
         256
       )
     );
-    const kMpint = sshMpint(sharedSecret);
+    if (classicalSharedSecret.every((b) => b === 0)) {
+      throw new Error('SSH key exchange produced all-zero classical shared secret');
+    }
+
+    // RFC 10042 / draft-ietf-sshm-mlkem-hybrid-kex:
+    // K = SHA-256(K_PQ || K_CL), encoded as SSH string (not mpint) in H and key derivation.
+    const kEncoded = kPq
+      ? sshString(await sha256(concatBytes(kPq, classicalSharedSecret)))
+      : sshMpint(classicalSharedSecret);
 
     const exchangeHash = await sha256(
       concatBytes(
@@ -450,9 +497,9 @@ export class SshClient {
         sshString(clientKexInit),
         sshString(serverKexInit),
         sshString(hostKeyBlob),
-        sshString(qClient),
-        sshString(qServer),
-        kMpint
+        sshString(cInit),
+        sshString(sReply),
+        kEncoded
       )
     );
 
@@ -481,10 +528,10 @@ export class SshClient {
       throw new Error(`Expected SSH_MSG_NEWKEYS, got ${srvNewKeys[0]}`);
     }
 
-    const c2sIv = await this._deriveKey(kMpint, exchangeHash, 'A', 12);
-    const s2cIv = await this._deriveKey(kMpint, exchangeHash, 'B', 12);
-    const c2sKeyRaw = await this._deriveKey(kMpint, exchangeHash, 'C', 32);
-    const s2cKeyRaw = await this._deriveKey(kMpint, exchangeHash, 'D', 32);
+    const c2sIv = await this._deriveKey(kEncoded, exchangeHash, 'A', 12);
+    const s2cIv = await this._deriveKey(kEncoded, exchangeHash, 'B', 12);
+    const c2sKeyRaw = await this._deriveKey(kEncoded, exchangeHash, 'C', 32);
+    const s2cKeyRaw = await this._deriveKey(kEncoded, exchangeHash, 'D', 32);
 
     this.c2sIv = c2sIv;
     this.s2cIv = s2cIv;
@@ -504,8 +551,8 @@ export class SshClient {
     if (svcResp[0] !== SSH_MSG.SERVICE_ACCEPT) {
       throw new Error(`Expected SSH_MSG_SERVICE_ACCEPT, got ${svcResp[0]}`);
     }
-    this.onStatus('ssh-kex-ok', `SSH encrypted (${fingerprint})`);
-    return { fingerprint, serverVersion };
+    this.onStatus('ssh-kex-ok', `SSH encrypted (${chosenKex}, ${fingerprint})`);
+    return { fingerprint, serverVersion, kexAlgorithm: chosenKex };
   }
 
   /**
