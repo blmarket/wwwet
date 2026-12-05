@@ -19,6 +19,7 @@ import {
   setPref,
 } from './lib/idb-store.ts';
 import { checkWebsockify, type WebsockifyCheckResult } from './lib/websockify-check.ts';
+import { checkCapabilities, type CapabilityCheckResult } from './lib/capability-check.ts';
 import { bindVisualViewport } from './lib/viewport.ts';
 
 const DEFAULT_FONT_SIZE = 14;
@@ -94,6 +95,14 @@ const wsErrorTitle = requireElement<HTMLElement>('ws-error-title');
 const wsErrorList = requireElement<HTMLUListElement>('ws-error-list');
 const wsErrorHint = requireElement<HTMLParagraphElement>('ws-error-hint');
 const btnRecheckWs = requireElement<HTMLButtonElement>('btn-recheck-ws');
+const capabilityWarningBanner = requireElement<HTMLDivElement>('capability-warning-banner');
+const capabilityWarningTitle = requireElement<HTMLElement>('capability-warning-title');
+const capabilityWarningList = requireElement<HTMLUListElement>('capability-warning-list');
+const capabilityWarningHint = requireElement<HTMLParagraphElement>('capability-warning-hint');
+const btnDismissCapabilityWarning = requireElement<HTMLButtonElement>(
+  'btn-dismiss-capability-warning'
+);
+const hudCapabilityWarning = requireElement<HTMLDivElement>('hud-capability-warning');
 
 let activeSessionLabel = '';
 
@@ -155,14 +164,21 @@ const unicode11 = new Unicode11Addon();
 term.loadAddon(unicode11);
 term.unicode.activeVersion = '11';
 term.open(requireElement<HTMLDivElement>('terminal'));
-const imageAddon = new ImageAddon({
-  enableSizeReports: true,
-  sixelSupport: true,
-  iipSupport: true,
-  kittySupport: true,
-});
-term.loadAddon(imageAddon);
 fitAddon.fit();
+
+let imageAddonLoaded = false;
+
+function enableImageAddon(): void {
+  if (imageAddonLoaded) return;
+  const imageAddon = new ImageAddon({
+    enableSizeReports: true,
+    sixelSupport: true,
+    iipSupport: true,
+    kittySupport: true,
+  });
+  term.loadAddon(imageAddon);
+  imageAddonLoaded = true;
+}
 
 let etClient: EtClient | null = null;
 let appConfig: AppConfig = DEFAULT_CONFIG;
@@ -296,6 +312,34 @@ async function runWebsockifyCheck(): Promise<void> {
     log(`Websockify check failed for ${target.label || target.id}: ${result.errors.join(' | ')}`);
   }
 }
+
+function renderCapabilityCheck(result: CapabilityCheckResult): void {
+  if (result.ok) {
+    capabilityWarningBanner.hidden = true;
+    capabilityWarningList.innerHTML = '';
+    capabilityWarningHint.textContent = '';
+    hudCapabilityWarning.hidden = true;
+    hudCapabilityWarning.textContent = '';
+    return;
+  }
+
+  capabilityWarningTitle.textContent = result.title;
+  capabilityWarningList.innerHTML = '';
+  for (const warn of result.warnings) {
+    const li = document.createElement('li');
+    li.textContent = warn.message;
+    capabilityWarningList.appendChild(li);
+  }
+  capabilityWarningHint.textContent = result.hint;
+  capabilityWarningBanner.hidden = false;
+
+  hudCapabilityWarning.textContent = `${result.title}. ${result.hint}`;
+  hudCapabilityWarning.hidden = false;
+}
+
+btnDismissCapabilityWarning.addEventListener('click', () => {
+  capabilityWarningBanner.hidden = true;
+});
 
 inputTarget.addEventListener('change', async () => {
   const t = getSelectedTarget();
@@ -583,6 +627,7 @@ btnRegisterKey.addEventListener('click', async () => {
 // Boot
 void (async () => {
   navigator.storage?.persist?.().catch(() => {});
+  const capabilityCheckPromise = checkCapabilities();
   try {
     const resp = await fetch('/config.json');
     if (resp.ok) {
@@ -596,6 +641,17 @@ void (async () => {
     }
   } catch {
     // fall back to DEFAULT_CONFIG
+  }
+
+  const capabilities = await capabilityCheckPromise;
+  if (capabilities.imageDisplaySupported) {
+    enableImageAddon();
+  }
+  renderCapabilityCheck(capabilities);
+  if (!capabilities.ok) {
+    log(
+      `WARNING: ${capabilities.warnings.map((w) => w.message).join(' ')} ${capabilities.hint}`
+    );
   }
 
   const savedKey = await getPref('webauthnKey');

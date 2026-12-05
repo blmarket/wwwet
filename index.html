@@ -38,6 +38,8 @@
           <div id="status-text" class="hud-status">Idle</div>
         </div>
 
+        <div id="hud-capability-warning" class="hud-warning" role="status" hidden></div>
+
         <div class="hud-divider"></div>
 
         <div class="hud-row">
@@ -70,6 +72,15 @@
         </div>
         <ul id="ws-error-list" class="alert-list"></ul>
         <p id="ws-error-hint" class="alert-hint"></p>
+      </div>
+
+      <div id="capability-warning-banner" class="alert-banner warning" role="status" hidden>
+        <div class="alert-header">
+          <strong id="capability-warning-title">Server policy limits some features</strong>
+          <button id="btn-dismiss-capability-warning" type="button" class="alert-action">Dismiss</button>
+        </div>
+        <ul id="capability-warning-list" class="alert-list"></ul>
+        <p id="capability-warning-hint" class="alert-hint"></p>
       </div>
 
       <div class="panel-buttons">
