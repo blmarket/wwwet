@@ -1,7 +1,7 @@
 # wwwet
 
-A quite secure web based [et](https://eternalterminal.dev) client, as it uses
-your hardware backed key for auth + zero-code, config only server setup.
+A quite secure(?) web based [et](https://eternalterminal.dev) client, as it
+uses your hardware backed key for auth + zero-code, config only server setup.
 
 ![wwwet demo: WebAuthn key registration, SSH bootstrap, attaching to a running tiri session, and Eternal Terminal resuming automatically after a network drop](docs/demo.gif)
 
@@ -184,7 +184,7 @@ websockify --target-config /path/to/websockify-targets.conf 127.0.0.1:8765
 ```caddyfile
 ssh.example.com {
     header {
-        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+        Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
         X-Content-Type-Options "nosniff"
         Referrer-Policy "no-referrer"
     }
@@ -226,7 +226,7 @@ in
     enable = true;
     virtualHosts."ssh.example.com".extraConfig = ''
       header {
-        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+        Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
         X-Content-Type-Options "nosniff"
         Referrer-Policy "no-referrer"
       }
