@@ -19,6 +19,7 @@
   "dependencies": {
     "@noble/ciphers": "^2.4.0",
     "@noble/curves": "^2.4.0",
+    "@noble/post-quantum": "^0.7.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-image": "0.10.0-beta.335",
     "@xterm/addon-unicode11": "^0.9.0",
