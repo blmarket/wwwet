@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { SshClient, bootstrapEtOverSsh } from '../src/lib/ssh-client.ts';
 import { EtClient } from '../src/lib/et-client.ts';
 import {
@@ -15,70 +13,7 @@ import {
   u8ToB64Url,
   type SshPublicKeySigner,
 } from '../src/lib/webauthn-ssh.ts';
-
-function findBin(name: string, nixAttr: string, envOverride?: string): string | null {
-  if (envOverride) {
-    const envVal = process.env[envOverride];
-    if (envVal && fs.existsSync(envVal)) {
-      return envVal;
-    }
-  }
-  try {
-    const out = execFileSync('which', [name], { encoding: 'utf8' }).trim();
-    if (out) return out;
-  } catch {
-    // try nix store
-  }
-  try {
-    const storePath = execFileSync(
-      'nix',
-      ['build', '--no-link', '--print-out-paths', nixAttr],
-      { encoding: 'utf8' }
-    ).trim();
-    const candidate = path.join(storePath, 'bin', name);
-    if (storePath && fs.existsSync(candidate)) {
-      return candidate;
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const addr = s.address();
-      if (!addr || typeof addr === 'string') {
-        s.close(() => reject(new Error('Failed to get free port')));
-        return;
-      }
-      const { port } = addr;
-      s.close(() => resolve(port));
-    });
-    s.on('error', reject);
-  });
-}
-
-async function waitForPort(port: number, host = '127.0.0.1', timeoutMs = 5000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const sock = net.createConnection({ host, port }, () => {
-          sock.destroy();
-          resolve();
-        });
-        sock.on('error', reject);
-      });
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-  throw new Error(`Timed out waiting for ${host}:${port}`);
-}
+import { findEtBackendBins, startEtBackend } from './helpers/et-backend.ts';
 
 interface SimulatedWebAuthnSigner extends SshPublicKeySigner {
   authorizedKeysLine: string;
@@ -136,124 +71,28 @@ function createSimulatedWebAuthnSigner({
 }
 
 test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal bootstrap -> ET session -> disconnect -> silent ET recovery', async (t) => {
-  const etserverBin = findBin('etserver', 'nixpkgs#eternal-terminal');
-  const standaloneBin = findBin('wwwet-standalone', '.#standalone', 'WWWET_STANDALONE');
-  const websockifyBin = standaloneBin
-    ? null
-    : findBin('websockify', 'nixpkgs#python3Packages.websockify');
-  if (!etserverBin || (!standaloneBin && !websockifyBin)) {
-    t.skip('eternal-terminal or wwwet-standalone/websockify not available');
+  const bins = findEtBackendBins();
+  if (!bins) {
+    t.skip('sshd, eternal-terminal, or wwwet-standalone/websockify not available');
     return;
   }
-  const etBinDir = path.dirname(etserverBin);
-  const distDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../dist');
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wwwet-full-'));
-  const sshdPort = await getFreePort();
-  const etPort = await getFreePort();
-  const wsPort = await getFreePort();
-  const serverFifo = path.join(tmpDir, 'etserver.idpasskey.fifo');
-  const logDir = path.join(tmpDir, 'logs');
-  fs.mkdirSync(logDir, { recursive: true });
-
-  const hostKeyPath = path.join(tmpDir, 'ssh_host_ed25519_key');
-  const authKeysPath = path.join(tmpDir, 'authorized_keys');
-  const sshdConfigPath = path.join(tmpDir, 'sshd_config');
-  const targetsPath = path.join(tmpDir, 'targets.conf');
-
-  execFileSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', hostKeyPath], { stdio: 'ignore' });
 
   const signer = createSimulatedWebAuthnSigner({
     rpId: 'ssh.blmarket.net',
     origin: 'https://ssh.blmarket.net',
   });
-  fs.writeFileSync(authKeysPath, `${signer.authorizedKeysLine}\n`, { mode: 0o600 });
 
-  fs.writeFileSync(
-    sshdConfigPath,
-    [
-      `Port ${sshdPort}`,
-      'ListenAddress 127.0.0.1',
-      `HostKey ${hostKeyPath}`,
-      `AuthorizedKeysFile ${authKeysPath}`,
-      'StrictModes no',
-      'PubkeyAuthentication yes',
-      'PasswordAuthentication no',
-      'KbdInteractiveAuthentication no',
-      'UsePAM no',
-      'PidFile none',
-    ].join('\n') + '\n'
-  );
-
-  fs.writeFileSync(
-    targetsPath,
-    `localhost-ssh: 127.0.0.1:${sshdPort}\nlocalhost-et: 127.0.0.1:${etPort}\n`
-  );
-
-  const sshdBin = execFileSync('which', ['sshd'], { encoding: 'utf8' }).trim();
-  const sshdProc = spawn(sshdBin, ['-D', '-e', '-f', sshdConfigPath], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: true,
+  const backend = await startEtBackend({
+    bins,
+    tmpPrefix: 'wwwet-full-',
+    useDistDirectly: true,
+    initialAuthorizedKeys: `${signer.authorizedKeysLine}\n`,
   });
-
-  const etserverProc = spawn(
-    etserverBin,
-    [
-      '--port',
-      String(etPort),
-      '--bind_ip',
-      '127.0.0.1',
-      '--serverfifo',
-      serverFifo,
-      '--logdir',
-      logDir,
-      '--verbose',
-      '1',
-    ],
-    { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
-  );
-
-  const serverProc = standaloneBin
-    ? spawn(
-        standaloneBin,
-        [
-          '--listen',
-          `127.0.0.1:${wsPort}`,
-          '--web',
-          distDir,
-          '--target-config',
-          targetsPath,
-        ],
-        { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
-      )
-    : spawn(
-        websockifyBin!,
-        [
-          '--web',
-          distDir,
-          '--file-only',
-          '--token-plugin',
-          'TokenFile',
-          '--token-source',
-          targetsPath,
-          `127.0.0.1:${wsPort}`,
-        ],
-        { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
-      );
-
-  let etLogs = '';
-  etserverProc.stderr.on('data', (d: Buffer) => (etLogs += d.toString()));
-  etserverProc.stdout.on('data', (d: Buffer) => (etLogs += d.toString()));
-  let wsLogs = '';
-  serverProc.stderr.on('data', (d: Buffer) => (wsLogs += d.toString()));
-  serverProc.stdout.on('data', (d: Buffer) => (wsLogs += d.toString()));
 
   let ssh: SshClient | null = null;
   let etClient: EtClient | null = null;
   try {
-    await waitForPort(sshdPort);
-    await waitForPort(etPort);
-    await waitForPort(wsPort);
+    const { wsPort, hostKeyPath, etBinDir, serverFifo } = backend;
 
     // Step 0: Verify standalone server serves static web assets & ES modules
     const indexRes = await fetch(`http://127.0.0.1:${wsPort}/`);
@@ -378,26 +217,13 @@ test('Full E2E via standalone server: static assets + WebAuthn SSH -> etterminal
     etClient.close();
   } catch (err) {
     if (err instanceof Error) {
+      const { etLogs, wsLogs } = backend.getLogs();
       err.message += `\n--- etserver logs ---\n${etLogs}\n--- websockify logs ---\n${wsLogs}`;
     }
     throw err;
   } finally {
     ssh?.close();
     etClient?.close();
-    for (const proc of [serverProc, sshdProc, etserverProc]) {
-      if (proc.pid) {
-        try {
-          process.kill(-proc.pid, 'SIGKILL');
-        } catch {
-          proc.kill('SIGKILL');
-        }
-      } else {
-        proc.kill('SIGKILL');
-      }
-      proc.stdout?.destroy();
-      proc.stderr?.destroy();
-      proc.unref();
-    }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    backend.close();
   }
 });

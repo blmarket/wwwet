@@ -6,14 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { SshClient } from '../src/lib/ssh-client.ts';
+import { findBin, getFreePort, waitForPort } from './helpers/e2e-utils.ts';
 
 function findSshd(): string | null {
-  try {
-    const out = execFileSync('which', ['sshd'], { encoding: 'utf8' }).trim();
-    return out || null;
-  } catch {
-    return null;
-  }
+  return findBin('sshd');
 }
 
 function getSupportedSshKex(): Set<string> {
@@ -23,41 +19,6 @@ function getSupportedSshKex(): Set<string> {
   } catch {
     return new Set();
   }
-}
-
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const addr = s.address();
-      if (!addr || typeof addr === 'string') {
-        s.close(() => reject(new Error('Failed to get free port')));
-        return;
-      }
-      const { port } = addr;
-      s.close(() => resolve(port));
-    });
-    s.on('error', reject);
-  });
-}
-
-async function waitForPort(port: number, host = '127.0.0.1', timeoutMs = 5000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const sock = net.createConnection({ host, port }, () => {
-          sock.destroy();
-          resolve();
-        });
-        sock.on('error', reject);
-      });
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, 30));
-    }
-  }
-  throw new Error(`Timed out waiting for ${host}:${port}`);
 }
 
 /**

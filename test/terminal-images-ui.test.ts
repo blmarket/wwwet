@@ -1,287 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { ROOT_DIR, waitForCondition } from './helpers/e2e-utils.ts';
+import { assertGoldenScreenshot, waitForStableScreenshot } from './helpers/chromium-cdp.ts';
+import { startBrowserEtSession } from './helpers/et-backend.ts';
 
 const VIEWPORT_WIDTH = 800;
 const VIEWPORT_HEIGHT = 600;
 
-const ROOT_DIR = path.resolve(import.meta.dirname, '..');
-const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const GOLDEN_SIXEL_PATH = path.join(ROOT_DIR, 'docs', 'terminal-sixel-800x600.png');
 const GOLDEN_KITTY_PATH = path.join(ROOT_DIR, 'docs', 'terminal-kitty-800x600.png');
-
-function findBin(name: string, nixAttr?: string, envOverride?: string): string | null {
-  if (envOverride) {
-    const envVal = process.env[envOverride];
-    if (envVal && fs.existsSync(envVal)) {
-      return envVal;
-    }
-  }
-  try {
-    const out = execFileSync('which', [name], { encoding: 'utf8' }).trim();
-    if (out) return out;
-  } catch {
-    // try nix store
-  }
-  if (nixAttr) {
-    try {
-      const storePath = execFileSync(
-        'nix',
-        ['build', '--no-link', '--print-out-paths', nixAttr],
-        { encoding: 'utf8' }
-      ).trim();
-      const candidate = path.join(storePath, 'bin', name);
-      if (storePath && fs.existsSync(candidate)) {
-        return candidate;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return null;
-}
-
-function findChromium(): string | null {
-  const candidates = [
-    process.env.WWWET_CHROMIUM_BIN,
-    'chromium',
-    'chromium-browser',
-    'google-chrome',
-  ].filter((v): v is string => Boolean(v));
-
-  for (const name of candidates) {
-    if (path.isAbsolute(name) && fs.existsSync(name)) {
-      return name;
-    }
-    try {
-      const resolved = execFileSync('which', [name], { encoding: 'utf8' }).trim();
-      if (resolved) return resolved;
-    } catch {
-      // try next candidate
-    }
-  }
-  return null;
-}
-
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const addr = s.address();
-      if (!addr || typeof addr === 'string') {
-        s.close(() => reject(new Error('Failed to get free port')));
-        return;
-      }
-      const { port } = addr;
-      s.close(() => resolve(port));
-    });
-    s.on('error', reject);
-  });
-}
-
-async function waitForPort(port: number, host = '127.0.0.1', timeoutMs = 5000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const sock = net.createConnection({ host, port }, () => {
-          sock.destroy();
-          resolve();
-        });
-        sock.on('error', reject);
-      });
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-  throw new Error(`Timed out waiting for ${host}:${port}`);
-}
-
-interface CdpTarget {
-  type: string;
-  webSocketDebuggerUrl?: string;
-}
-
-class CdpClient {
-  private readonly ws: WebSocket;
-  private nextId = 1;
-  private pending = new Map<
-    number,
-    { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }
-  >();
-
-  private constructor(ws: WebSocket) {
-    this.ws = ws;
-    ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(String(ev.data)) as {
-        id?: number;
-        result?: Record<string, unknown>;
-        error?: { message?: string };
-      };
-      if (typeof msg.id === 'number') {
-        const entry = this.pending.get(msg.id);
-        if (entry) {
-          this.pending.delete(msg.id);
-          if (msg.error) {
-            entry.reject(new Error(msg.error.message || 'CDP error'));
-          } else {
-            entry.resolve(msg.result ?? {});
-          }
-        }
-      }
-    });
-  }
-
-  static async connect(wsUrl: string): Promise<CdpClient> {
-    const ws = new WebSocket(wsUrl);
-    await new Promise<void>((resolve, reject) => {
-      ws.addEventListener('open', () => resolve(), { once: true });
-      ws.addEventListener('error', () => reject(new Error(`Failed to connect CDP at ${wsUrl}`)), {
-        once: true,
-      });
-    });
-    return new CdpClient(ws);
-  }
-
-  send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async evaluate<T>(expression: string): Promise<T> {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    const exception = res.exceptionDetails as
-      | { text?: string; exception?: { description?: string } }
-      | undefined;
-    if (exception) {
-      throw new Error(
-        `Page evaluation failed: ${exception.exception?.description || exception.text || 'unknown error'}`
-      );
-    }
-    const result = res.result as { value?: T } | undefined;
-    return result?.value as T;
-  }
-
-  async capturePng(): Promise<Buffer> {
-    const shot = await this.send('Page.captureScreenshot', { format: 'png' });
-    return Buffer.from(String(shot.data || ''), 'base64');
-  }
-
-  async pressKey(key: string, text?: string): Promise<void> {
-    const keyCode = key === 'Enter' ? 13 : key.length === 1 ? key.charCodeAt(0) : 0;
-    await this.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key,
-      text: text ?? (key === 'Enter' ? '\r' : key),
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-    });
-    await this.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key,
-      windowsVirtualKeyCode: keyCode,
-      nativeVirtualKeyCode: keyCode,
-    });
-  }
-
-  close(): void {
-    try {
-      this.ws.close();
-    } catch {
-      // ignore
-    }
-  }
-}
-
-async function waitForCdpTarget(port: number, timeoutMs = 10000): Promise<string> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const resp = await fetch(`http://127.0.0.1:${port}/json/list`);
-      if (resp.ok) {
-        const targets = (await resp.json()) as CdpTarget[];
-        const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-        if (page?.webSocketDebuggerUrl) {
-          return page.webSocketDebuggerUrl;
-        }
-      }
-    } catch {
-      // retry until Chromium is ready
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`Timed out waiting for Chromium CDP on port ${port}`);
-}
-
-async function waitForCondition<T>(
-  fn: () => Promise<T | null | false>,
-  timeoutMs = 15000,
-  intervalMs = 50
-): Promise<T> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const val = await fn();
-    if (val) return val;
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
-}
-
-/**
- * Waits until screenshots stop changing (2 consecutive identical frames after a change from
- * `previousPng`), ensuring both terminal text and async image decoding have finished painting.
- */
-async function waitForStableScreenshot(
-  cdp: CdpClient,
-  previousPng: Buffer | null,
-  timeoutMs = 10000
-): Promise<Buffer> {
-  const deadline = Date.now() + timeoutMs;
-  let lastPng: Buffer | null = null;
-  let stableCount = 0;
-
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 150));
-    const current = await cdp.capturePng();
-    if (previousPng && current.equals(previousPng)) {
-      lastPng = current;
-      stableCount = 0;
-      continue;
-    }
-    if (lastPng && current.equals(lastPng)) {
-      stableCount += 1;
-      if (stableCount >= 2) {
-        return current;
-      }
-    } else {
-      lastPng = current;
-      stableCount = 0;
-    }
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for screenshot to stabilize`);
-}
-
-function readPngDimensions(png: Buffer): { width: number; height: number } {
-  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  assert.ok(png.subarray(0, 8).equals(PNG_SIG), 'Output must be a valid PNG');
-  return {
-    width: png.readUInt32BE(16),
-    height: png.readUInt32BE(20),
-  };
-}
 
 function crc32(buf: Buffer): number {
   let crc = 0xffffffff;
@@ -512,124 +242,18 @@ try {
   fs.writeFileSync(scriptPath, src, { mode: 0o755 });
 }
 
-function assertGoldenScreenshot(pngBuf: Buffer, goldenPath: string, actualTmpName: string): void {
-  const dims = readPngDimensions(pngBuf);
-  assert.equal(dims.width, VIEWPORT_WIDTH);
-  assert.equal(dims.height, VIEWPORT_HEIGHT);
-
-  const updateGolden =
-    process.env.WWWET_UPDATE_GOLDEN === '1' || process.env.UPDATE_GOLDEN === '1';
-
-  if (updateGolden) {
-    fs.mkdirSync(path.dirname(goldenPath), { recursive: true });
-    fs.writeFileSync(goldenPath, pngBuf);
-    return;
-  }
-
-  assert.ok(
-    fs.existsSync(goldenPath),
-    `Golden screenshot missing at ${goldenPath}. Run with WWWET_UPDATE_GOLDEN=1 to generate it.`
-  );
-  const goldenBuf = fs.readFileSync(goldenPath);
-  if (!pngBuf.equals(goldenBuf)) {
-    const actualPath = path.join(os.tmpdir(), actualTmpName);
-    fs.writeFileSync(actualPath, pngBuf);
-    assert.fail(
-      `Screenshot does not match golden ${goldenPath} ` +
-        `(actual ${pngBuf.length} bytes vs golden ${goldenBuf.length} bytes). ` +
-        `Actual image saved to ${actualPath}. Run with WWWET_UPDATE_GOLDEN=1 to update.`
-    );
-  }
-}
-
 test('E2E black-box: terminal negotiates SIXEL/Kitty capabilities and renders golden screenshots', async (t) => {
-  const chromiumBin = findChromium();
-  const etserverBin = findBin('etserver', 'nixpkgs#eternal-terminal');
-  const standaloneBin = findBin('wwwet-standalone', '.#standalone', 'WWWET_STANDALONE');
-  const websockifyBin = standaloneBin
-    ? null
-    : findBin('websockify', 'nixpkgs#python3Packages.websockify');
-  const sshdBin = findBin('sshd');
-
-  if (!chromiumBin || !etserverBin || !sshdBin || (!standaloneBin && !websockifyBin)) {
+  const session = await startBrowserEtSession({
+    tmpPrefix: 'wwwet-img-e2e-',
+    viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT, mobile: false },
+    waitForFonts: true,
+  });
+  if (!session) {
     t.skip('chromium, sshd, eternal-terminal, or wwwet-standalone/websockify not available');
     return;
   }
-  if (!fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
-    throw new Error(`Missing built dist/index.html at ${DIST_DIR}; run "npm run build" first`);
-  }
 
-  const etBinDir = path.dirname(etserverBin);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wwwet-img-e2e-'));
-  const webDir = path.join(tmpDir, 'web');
-  const logDir = path.join(tmpDir, 'logs');
-  const userDataDir = path.join(tmpDir, 'chrome-profile');
-  fs.mkdirSync(webDir, { recursive: true });
-  fs.mkdirSync(logDir, { recursive: true });
-  fs.mkdirSync(userDataDir, { recursive: true });
-
-  const sshdPort = await getFreePort();
-  const etPort = await getFreePort();
-  const wsPort = await getFreePort();
-  const cdpPort = await getFreePort();
-
-  const serverFifo = path.join(tmpDir, 'etserver.idpasskey.fifo');
-  const hostKeyPath = path.join(tmpDir, 'ssh_host_ed25519_key');
-  const authKeysPath = path.join(tmpDir, 'authorized_keys');
-  const sshdConfigPath = path.join(tmpDir, 'sshd_config');
-  const targetsPath = path.join(tmpDir, 'targets.conf');
-
-  // Prepare web root: symlink built dist/ assets and provide test config.json
-  for (const entry of fs.readdirSync(DIST_DIR)) {
-    if (entry === 'config.json') continue;
-    fs.symlinkSync(path.join(DIST_DIR, entry), path.join(webDir, entry));
-  }
-  fs.writeFileSync(
-    path.join(webDir, 'config.json'),
-    JSON.stringify(
-      {
-        wsPath: '/ws',
-        targets: [
-          {
-            id: 'localhost',
-            label: 'localhost',
-            user: os.userInfo().username,
-            sshToken: 'localhost-ssh',
-            etToken: 'localhost-et',
-            etTerminalPath: path.join(etBinDir, 'etterminal'),
-            etServerFifo: serverFifo,
-          },
-        ],
-      },
-      null,
-      2
-    )
-  );
-
-  execFileSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', hostKeyPath], { stdio: 'ignore' });
-  fs.writeFileSync(authKeysPath, '', { mode: 0o600 });
-
-  fs.writeFileSync(
-    sshdConfigPath,
-    [
-      `Port ${sshdPort}`,
-      'ListenAddress 127.0.0.1',
-      `HostKey ${hostKeyPath}`,
-      `AuthorizedKeysFile ${authKeysPath}`,
-      'StrictModes no',
-      'PubkeyAuthentication yes',
-      'PasswordAuthentication no',
-      'KbdInteractiveAuthentication no',
-      'UsePAM no',
-      'PidFile none',
-    ].join('\n') + '\n'
-  );
-
-  fs.writeFileSync(
-    targetsPath,
-    `localhost-ssh: 127.0.0.1:${sshdPort}\nlocalhost-et: 127.0.0.1:${etPort}\n`
-  );
-
+  const { cdp, tmpDir } = session;
   const probeScriptPath = path.join(tmpDir, 'probe-and-render.mjs');
   const step1Path = path.join(tmpDir, 'step1.json');
   const step2Path = path.join(tmpDir, 'step2.json');
@@ -642,154 +266,10 @@ test('E2E black-box: terminal negotiates SIXEL/Kitty capabilities and renders go
     errorPath,
   });
 
-  const sshdProc = spawn(sshdBin, ['-D', '-e', '-f', sshdConfigPath], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: true,
-  });
-
-  const etserverProc = spawn(
-    etserverBin,
-    [
-      '--port',
-      String(etPort),
-      '--bind_ip',
-      '127.0.0.1',
-      '--serverfifo',
-      serverFifo,
-      '--logdir',
-      logDir,
-      '--verbose',
-      '1',
-    ],
-    { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
-  );
-
-  const serverProc = standaloneBin
-    ? spawn(
-        standaloneBin,
-        [
-          '--listen',
-          `127.0.0.1:${wsPort}`,
-          '--web',
-          webDir,
-          '--target-config',
-          targetsPath,
-        ],
-        { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
-      )
-    : spawn(
-        websockifyBin!,
-        [
-          '--web',
-          webDir,
-          '--file-only',
-          '--token-plugin',
-          'TokenFile',
-          '--token-source',
-          targetsPath,
-          `127.0.0.1:${wsPort}`,
-        ],
-        { stdio: ['ignore', 'pipe', 'pipe'], detached: true }
-      );
-
-  let chromiumProc: ChildProcess | null = null;
-  let cdp: CdpClient | null = null;
-  let etLogs = '';
-  let wsLogs = '';
-  etserverProc.stderr.on('data', (d: Buffer) => (etLogs += d.toString()));
-  etserverProc.stdout.on('data', (d: Buffer) => (etLogs += d.toString()));
-  serverProc.stderr.on('data', (d: Buffer) => (wsLogs += d.toString()));
-  serverProc.stdout.on('data', (d: Buffer) => (wsLogs += d.toString()));
-
   try {
-    await waitForPort(sshdPort);
-    await waitForPort(etPort);
-    await waitForPort(wsPort);
-
-    chromiumProc = spawn(
-      chromiumBin,
-      [
-        '--headless=new',
-        '--no-sandbox',
-        '--disable-gpu',
-        '--disable-dev-shm-usage',
-        '--hide-scrollbars',
-        `--window-size=${VIEWPORT_WIDTH},${VIEWPORT_HEIGHT}`,
-        `--remote-debugging-port=${cdpPort}`,
-        `--user-data-dir=${userDataDir}`,
-        'about:blank',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'] }
-    );
-
-    const wsUrl = await waitForCdpTarget(cdpPort);
-    cdp = await CdpClient.connect(wsUrl);
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('WebAuthn.enable');
-    await cdp.send('WebAuthn.addVirtualAuthenticator', {
-      options: {
-        protocol: 'ctap2',
-        transport: 'internal',
-        hasResidentKey: false,
-        hasUserVerification: true,
-        isUserVerified: true,
-        automaticPresenceSimulation: true,
-      },
-    });
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: VIEWPORT_WIDTH,
-      height: VIEWPORT_HEIGHT,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-
-    // Use localhost (not 127.0.0.1) so WebAuthn rpId is a valid domain in a secure context
-    await cdp.send('Page.navigate', { url: `http://localhost:${wsPort}/` });
-
-    // Wait for UI + Fira Code fonts to finish loading
-    await waitForCondition(async () => {
-      return cdp!.evaluate<boolean>(`(async () => {
-        const btn = document.getElementById('btn-register-key');
-        const userInput = document.getElementById('input-user');
-        if (!btn || !userInput || !userInput.value) return false;
-        if (document.fonts) {
-          await document.fonts.ready;
-          if (!document.fonts.check("400 14px 'Fira Code'")) return false;
-          if (!document.fonts.check("700 14px 'Fira Code'")) return false;
-        }
-        return true;
-      })()`);
-    });
-
-    // 1. Register hardware WebAuthn key through the UI and authorize it in sshd
-    await cdp.evaluate<void>(`document.getElementById('btn-register-key').click()`);
-    const authorizedKeyLine = await waitForCondition(async () => {
-      const val = await cdp!.evaluate<string>(
-        `document.getElementById('authkeys-out')?.value?.trim() || ''`
-      );
-      return val.startsWith('sk-ecdsa-sha2-nistp256@openssh.com ') ? val : false;
-    });
-    fs.writeFileSync(authKeysPath, `${authorizedKeyLine}\n`, { mode: 0o600 });
-
-    // 2. Connect via the UI (WebAuthn SSH -> etterminal bootstrap -> live ET session)
-    await cdp.evaluate<void>(`document.getElementById('btn-panel-connect').click()`);
-    await waitForCondition(async () => {
-      return cdp!.evaluate<boolean>(`(() => {
-        const panel = document.getElementById('panel');
-        const hud = document.getElementById('session-hud');
-        const dot = document.getElementById('status-dot');
-        return Boolean(panel?.hidden && !hud?.hidden && dot?.classList.contains('connected'));
-      })()`);
-    }, 20000);
-
-    // Give the login shell a moment to start and accept input
-    await new Promise((r) => setTimeout(r, 400));
-
-    // 3. Launch the probe-and-render terminal app via real keyboard input
+    // Launch the probe-and-render terminal app via real keyboard input
     const beforeSixelPng = await cdp.capturePng();
-    await cdp.send('Input.insertText', { text: `exec node ${JSON.stringify(probeScriptPath)}` });
-    await cdp.pressKey('Enter');
+    await session.runShellCommand(`exec node ${JSON.stringify(probeScriptPath)}`);
 
     await waitForCondition(async () => {
       if (fs.existsSync(errorPath)) {
@@ -806,9 +286,14 @@ test('E2E black-box: terminal negotiates SIXEL/Kitty capabilities and renders go
     );
 
     const sixelPng = await waitForStableScreenshot(cdp, beforeSixelPng);
-    assertGoldenScreenshot(sixelPng, GOLDEN_SIXEL_PATH, 'wwwet-terminal-sixel-800x600.actual.png');
+    assertGoldenScreenshot(sixelPng, {
+      goldenPath: GOLDEN_SIXEL_PATH,
+      width: VIEWPORT_WIDTH,
+      height: VIEWPORT_HEIGHT,
+      actualTmpName: 'wwwet-terminal-sixel-800x600.actual.png',
+    });
 
-    // 4. Advance to Kitty graphics probe + image render
+    // Advance to Kitty graphics probe + image render
     await cdp.pressKey('n', 'n');
     await waitForCondition(async () => {
       if (fs.existsSync(errorPath)) {
@@ -825,39 +310,19 @@ test('E2E black-box: terminal negotiates SIXEL/Kitty capabilities and renders go
     );
 
     const kittyPng = await waitForStableScreenshot(cdp, sixelPng);
-    assertGoldenScreenshot(kittyPng, GOLDEN_KITTY_PATH, 'wwwet-terminal-kitty-800x600.actual.png');
+    assertGoldenScreenshot(kittyPng, {
+      goldenPath: GOLDEN_KITTY_PATH,
+      width: VIEWPORT_WIDTH,
+      height: VIEWPORT_HEIGHT,
+      actualTmpName: 'wwwet-terminal-kitty-800x600.actual.png',
+    });
 
     // Exit probe app cleanly
     await cdp.pressKey('q', 'q');
   } catch (err) {
-    if (err instanceof Error) {
-      const pageLog = cdp
-        ? await cdp
-            .evaluate<string>(`document.getElementById('log-box')?.textContent || ''`)
-            .catch(() => '')
-        : '';
-      err.message += `\n--- page log ---\n${pageLog}\n--- etserver logs ---\n${etLogs}\n--- server logs ---\n${wsLogs}`;
-    }
+    await session.appendDiagnostics(err);
     throw err;
   } finally {
-    cdp?.close();
-    if (chromiumProc) {
-      chromiumProc.kill('SIGKILL');
-    }
-    for (const proc of [serverProc, sshdProc, etserverProc]) {
-      if (proc.pid) {
-        try {
-          process.kill(-proc.pid, 'SIGKILL');
-        } catch {
-          proc.kill('SIGKILL');
-        }
-      } else {
-        proc.kill('SIGKILL');
-      }
-      proc.stdout?.destroy();
-      proc.stderr?.destroy();
-      proc.unref();
-    }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await session.close();
   }
 });
