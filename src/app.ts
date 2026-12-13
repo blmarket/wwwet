@@ -67,6 +67,7 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const terminalEl = requireElement<HTMLDivElement>('terminal');
 const sessionHud = requireElement<HTMLDivElement>('session-hud');
 const hudTrigger = requireElement<HTMLButtonElement>('hud-trigger');
 const hudPillText = requireElement<HTMLSpanElement>('hud-pill-text');
@@ -131,6 +132,7 @@ function setPopoverOpen(open: boolean): void {
   hudPopover.hidden = !open;
   sessionHud.classList.toggle('open', open);
   hudTrigger.setAttribute('aria-expanded', String(open));
+  terminalEl.inert = open;
   if (!open && etClient) {
     term.focus();
   }
@@ -163,7 +165,7 @@ term.loadAddon(new WebLinksAddon());
 const unicode11 = new Unicode11Addon();
 term.loadAddon(unicode11);
 term.unicode.activeVersion = '11';
-term.open(requireElement<HTMLDivElement>('terminal'));
+term.open(terminalEl);
 fitAddon.fit();
 
 let imageAddonLoaded = false;
