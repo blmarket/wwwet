@@ -1,0 +1,250 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  MOUSE_WHEEL_LEFT_CODE,
+  MOUSE_WHEEL_RIGHT_CODE,
+  SWIPE_LOCK_THRESHOLD_PX,
+  SWIPE_TRIGGER_THRESHOLD_PX,
+  TouchHorizontalSwipeTracker,
+  bindTerminalHorizontalSwipe,
+  computeTerminalCoords,
+  encodeWheelHorizontalEvent,
+  isWheelMouseTrackingActive,
+  type SwipeDirection,
+} from '../src/lib/touch-swipe.ts';
+
+test('isWheelMouseTrackingActive matches VT200, DRAG, and ANY only', () => {
+  assert.equal(isWheelMouseTrackingActive('none'), false);
+  assert.equal(isWheelMouseTrackingActive('x10'), false);
+  assert.equal(isWheelMouseTrackingActive('vt200'), true);
+  assert.equal(isWheelMouseTrackingActive('drag'), true);
+  assert.equal(isWheelMouseTrackingActive('any'), true);
+});
+
+test('computeTerminalCoords maps client coordinates to 1-based cells and 0-based pixels', () => {
+  const rect = { left: 10, top: 20, width: 800, height: 480 };
+  // 80 cols x 24 rows -> cell 10x20 px
+  assert.deepEqual(computeTerminalCoords(10, 20, rect, 80, 24), {
+    col: 1,
+    row: 1,
+    x: 0,
+    y: 0,
+  });
+  assert.deepEqual(computeTerminalCoords(15, 25, rect, 80, 24), {
+    col: 1,
+    row: 1,
+    x: 5,
+    y: 5,
+  });
+  assert.deepEqual(computeTerminalCoords(10 + 25, 20 + 45, rect, 80, 24), {
+    col: 3,
+    row: 3,
+    x: 25,
+    y: 45,
+  });
+  // Clamping outside bounds
+  assert.deepEqual(computeTerminalCoords(-50, 1000, rect, 80, 24), {
+    col: 1,
+    row: 24,
+    x: 0,
+    y: 479,
+  });
+  assert.equal(computeTerminalCoords(10, 20, { left: 0, top: 0, width: 0, height: 100 }, 80, 24), null);
+});
+
+test('encodeWheelHorizontalEvent encodes SGR, SGR_PIXELS, and DEFAULT protocols', () => {
+  const coords = { col: 12, row: 5, x: 115, y: 84 };
+
+  assert.equal(encodeWheelHorizontalEvent('left', coords, 'SGR'), '\x1b[<66;12;5M');
+  assert.equal(encodeWheelHorizontalEvent('right', coords, 'SGR'), '\x1b[<67;12;5M');
+
+  assert.equal(encodeWheelHorizontalEvent('left', coords, 'SGR_PIXELS'), '\x1b[<66;115;84M');
+  assert.equal(encodeWheelHorizontalEvent('right', coords, 'SGR_PIXELS'), '\x1b[<67;115;84M');
+
+  assert.equal(
+    encodeWheelHorizontalEvent('left', coords, 'DEFAULT'),
+    `\x1b[M${String.fromCharCode(MOUSE_WHEEL_LEFT_CODE + 32, 12 + 32, 5 + 32)}`
+  );
+  assert.equal(
+    encodeWheelHorizontalEvent('right', coords, 'DEFAULT'),
+    `\x1b[M${String.fromCharCode(MOUSE_WHEEL_RIGHT_CODE + 32, 12 + 32, 5 + 32)}`
+  );
+
+  // DEFAULT encoding drops coordinates exceeding single-byte range (> 223)
+  assert.equal(
+    encodeWheelHorizontalEvent('left', { col: 224, row: 1, x: 0, y: 0 }, 'DEFAULT'),
+    ''
+  );
+});
+
+test('TouchHorizontalSwipeTracker emits one discrete left swipe and does not re-fire', () => {
+  const tracker = new TouchHorizontalSwipeTracker();
+  tracker.onTouchStart([{ id: 1, x: 200, y: 300 }]);
+
+  // Small move below lock threshold
+  const step1 = tracker.onTouchMove([{ id: 1, x: 194, y: 300 }]);
+  assert.deepEqual(step1, { lockedHorizontal: false, swipe: null });
+
+  // Crosses lock threshold horizontally, not yet trigger threshold
+  const step2 = tracker.onTouchMove([{ id: 1, x: 200 - (SWIPE_LOCK_THRESHOLD_PX + 5), y: 302 }]);
+  assert.deepEqual(step2, { lockedHorizontal: true, swipe: null });
+
+  // Crosses trigger threshold -> emits single left swipe anchored at start coords
+  const step3 = tracker.onTouchMove([{ id: 1, x: 200 - SWIPE_TRIGGER_THRESHOLD_PX, y: 304 }]);
+  assert.deepEqual(step3, {
+    lockedHorizontal: true,
+    swipe: { direction: 'left', startX: 200, startY: 300 },
+  });
+
+  // Continued drag does not fire again
+  const step4 = tracker.onTouchMove([{ id: 1, x: 200 - SWIPE_TRIGGER_THRESHOLD_PX * 3, y: 305 }]);
+  assert.deepEqual(step4, { lockedHorizontal: true, swipe: null });
+
+  // touchend does not fire again
+  const end = tracker.onTouchEnd([{ id: 1, x: 50, y: 305 }], 0);
+  assert.equal(end, null);
+});
+
+test('TouchHorizontalSwipeTracker emits right swipe and supports fast flick on touchend', () => {
+  const tracker = new TouchHorizontalSwipeTracker();
+  tracker.onTouchStart([{ id: 2, x: 100, y: 200 }]);
+  const end = tracker.onTouchEnd([{ id: 2, x: 100 + SWIPE_TRIGGER_THRESHOLD_PX + 10, y: 205 }], 0);
+  assert.deepEqual(end, { direction: 'right', startX: 100, startY: 200 });
+});
+
+test('TouchHorizontalSwipeTracker rejects vertical scroll even with later horizontal drift', () => {
+  const tracker = new TouchHorizontalSwipeTracker();
+  tracker.onTouchStart([{ id: 1, x: 200, y: 300 }]);
+
+  // First moves vertically -> locks vertical
+  const step1 = tracker.onTouchMove([{ id: 1, x: 203, y: 300 - (SWIPE_LOCK_THRESHOLD_PX + 10) }]);
+  assert.deepEqual(step1, { lockedHorizontal: false, swipe: null });
+
+  // Later drifts horizontally past trigger threshold -> still ignored
+  const step2 = tracker.onTouchMove([{ id: 1, x: 200 + SWIPE_TRIGGER_THRESHOLD_PX * 2, y: 270 }]);
+  assert.deepEqual(step2, { lockedHorizontal: false, swipe: null });
+
+  const end = tracker.onTouchEnd([{ id: 1, x: 320, y: 270 }], 0);
+  assert.equal(end, null);
+});
+
+test('TouchHorizontalSwipeTracker rejects diagonal drags, short drags, multi-touch, and cancel', () => {
+  const tracker = new TouchHorizontalSwipeTracker();
+
+  // Diagonal (45 deg) -> rejected
+  tracker.onTouchStart([{ id: 1, x: 100, y: 100 }]);
+  assert.deepEqual(tracker.onTouchMove([{ id: 1, x: 160, y: 160 }]), {
+    lockedHorizontal: false,
+    swipe: null,
+  });
+  assert.equal(tracker.onTouchEnd([{ id: 1, x: 160, y: 160 }], 0), null);
+
+  // Short horizontal drag below trigger threshold -> no swipe
+  tracker.onTouchStart([{ id: 2, x: 100, y: 100 }]);
+  assert.deepEqual(tracker.onTouchMove([{ id: 2, x: 120, y: 100 }]), {
+    lockedHorizontal: true,
+    swipe: null,
+  });
+  assert.equal(tracker.onTouchEnd([{ id: 2, x: 120, y: 100 }], 0), null);
+
+  // Second finger arrives mid-gesture -> cancels
+  tracker.onTouchStart([{ id: 3, x: 100, y: 100 }]);
+  assert.deepEqual(
+    tracker.onTouchMove([
+      { id: 3, x: 160, y: 100 },
+      { id: 4, x: 260, y: 100 },
+    ]),
+    { lockedHorizontal: false, swipe: null }
+  );
+  assert.equal(tracker.onTouchEnd([{ id: 3, x: 160, y: 100 }], 1), null);
+
+  // touchcancel -> resets
+  tracker.onTouchStart([{ id: 5, x: 100, y: 100 }]);
+  tracker.onTouchCancel();
+  assert.equal(tracker.onTouchEnd([{ id: 5, x: 200, y: 100 }], 0), null);
+});
+
+interface MockTouch {
+  identifier: number;
+  clientX: number;
+  clientY: number;
+}
+
+function makeTouchList(items: MockTouch[]): TouchList {
+  return {
+    length: items.length,
+    item(index: number) {
+      return items[index] ?? null;
+    },
+  } as unknown as TouchList;
+}
+
+test('bindTerminalHorizontalSwipe suppresses bubbling on horizontal lock and respects active guard', () => {
+  const listeners = new Map<string, (ev: TouchEvent) => void>();
+  const mockEl = {
+    addEventListener(type: string, fn: (ev: TouchEvent) => void) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type: string) {
+      listeners.delete(type);
+    },
+  } as unknown as HTMLElement;
+
+  let active = true;
+  const swipes: Array<{ direction: SwipeDirection; x: number; y: number }> = [];
+
+  const unbind = bindTerminalHorizontalSwipe({
+    terminalEl: mockEl,
+    isActive: () => active,
+    onSwipe: (direction, x, y) => {
+      swipes.push({ direction, x, y });
+    },
+  });
+
+  const emit = (type: string, touches: MockTouch[], changedTouches: MockTouch[] = touches) => {
+    const fn = listeners.get(type);
+    assert.ok(fn, `listener for ${type} should be registered`);
+    let prevented = false;
+    let stopped = false;
+    fn({
+      touches: makeTouchList(touches),
+      changedTouches: makeTouchList(changedTouches),
+      preventDefault() {
+        prevented = true;
+      },
+      stopPropagation() {
+        stopped = true;
+      },
+    } as unknown as TouchEvent);
+    return { prevented, stopped };
+  };
+
+  // Horizontal swipe while active -> prevents default & stops propagation on touchmove, fires once
+  emit('touchstart', [{ identifier: 1, clientX: 200, clientY: 150 }]);
+  const moveRes = emit('touchmove', [{ identifier: 1, clientX: 130, clientY: 152 }]);
+  assert.equal(moveRes.prevented, true);
+  assert.equal(moveRes.stopped, true);
+  const endRes = emit('touchend', [], [{ identifier: 1, clientX: 120, clientY: 152 }]);
+  assert.equal(endRes.stopped, false);
+  assert.deepEqual(swipes, [{ direction: 'left', x: 200, y: 150 }]);
+
+  // Vertical scroll while active -> does NOT prevent default or stop propagation
+  emit('touchstart', [{ identifier: 2, clientX: 200, clientY: 150 }]);
+  const vMove = emit('touchmove', [{ identifier: 2, clientX: 200, clientY: 80 }]);
+  assert.equal(vMove.prevented, false);
+  assert.equal(vMove.stopped, false);
+  emit('touchend', [], [{ identifier: 2, clientX: 200, clientY: 80 }]);
+  assert.equal(swipes.length, 1);
+
+  // Inactive (e.g. mouse tracking off or popover open) -> no-op
+  active = false;
+  emit('touchstart', [{ identifier: 3, clientX: 200, clientY: 150 }]);
+  const inactiveMove = emit('touchmove', [{ identifier: 3, clientX: 280, clientY: 150 }]);
+  assert.equal(inactiveMove.prevented, false);
+  assert.equal(inactiveMove.stopped, false);
+  emit('touchend', [], [{ identifier: 3, clientX: 280, clientY: 150 }]);
+  assert.equal(swipes.length, 1);
+
+  unbind();
+  assert.equal(listeners.size, 0);
+});

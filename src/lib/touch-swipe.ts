@@ -1,0 +1,321 @@
+import type { ITerminalAddon, Terminal } from '@xterm/xterm';
+
+export interface TouchPoint {
+  id: number;
+  x: number;
+  y: number;
+}
+
+export const SWIPE_LOCK_THRESHOLD_PX = 12;
+export const SWIPE_TRIGGER_THRESHOLD_PX = 48;
+export const SWIPE_AXIS_RATIO = 1.5;
+
+export const MOUSE_WHEEL_LEFT_CODE = 66;
+export const MOUSE_WHEEL_RIGHT_CODE = 67;
+
+export type SwipeDirection = 'left' | 'right';
+export type MouseEncoding = 'DEFAULT' | 'SGR' | 'SGR_PIXELS';
+export type MouseTrackingMode = 'none' | 'x10' | 'vt200' | 'drag' | 'any';
+
+export interface SwipeResult {
+  direction: SwipeDirection;
+  startX: number;
+  startY: number;
+}
+
+export interface SwipeMoveResult {
+  lockedHorizontal: boolean;
+  swipe: SwipeResult | null;
+}
+
+export interface TerminalMouseCoords {
+  /** 1-based column */
+  col: number;
+  /** 1-based row */
+  row: number;
+  /** 0-based CSS pixel X relative to screen element */
+  x: number;
+  /** 0-based CSS pixel Y relative to screen element */
+  y: number;
+}
+
+export function isWheelMouseTrackingActive(mode: MouseTrackingMode): boolean {
+  return mode === 'vt200' || mode === 'drag' || mode === 'any';
+}
+
+export function computeTerminalCoords(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  cols: number,
+  rows: number
+): TerminalMouseCoords | null {
+  if (rect.width <= 0 || rect.height <= 0 || cols <= 0 || rows <= 0) {
+    return null;
+  }
+  const relX = Math.min(Math.max(clientX - rect.left, 0), rect.width - 1);
+  const relY = Math.min(Math.max(clientY - rect.top, 0), rect.height - 1);
+  const cellWidth = rect.width / cols;
+  const cellHeight = rect.height / rows;
+  const col = Math.min(Math.max(Math.floor(relX / cellWidth) + 1, 1), cols);
+  const row = Math.min(Math.max(Math.floor(relY / cellHeight) + 1, 1), rows);
+  return {
+    col,
+    row,
+    x: Math.floor(relX),
+    y: Math.floor(relY),
+  };
+}
+
+export function encodeWheelHorizontalEvent(
+  direction: SwipeDirection,
+  coords: TerminalMouseCoords,
+  encoding: MouseEncoding
+): string {
+  const code = direction === 'left' ? MOUSE_WHEEL_LEFT_CODE : MOUSE_WHEEL_RIGHT_CODE;
+  if (encoding === 'SGR') {
+    return `\x1b[<${code};${coords.col};${coords.row}M`;
+  }
+  if (encoding === 'SGR_PIXELS') {
+    return `\x1b[<${code};${coords.x};${coords.y}M`;
+  }
+  const b = code + 32;
+  const cx = coords.col + 32;
+  const cy = coords.row + 32;
+  if (b > 255 || cx > 255 || cy > 255) {
+    return '';
+  }
+  return `\x1b[M${String.fromCharCode(b, cx, cy)}`;
+}
+
+interface TrackedSwipe {
+  id: number;
+  startX: number;
+  startY: number;
+  axis: 'undecided' | 'horizontal' | 'vertical';
+  fired: boolean;
+}
+
+export class TouchHorizontalSwipeTracker {
+  private active: TrackedSwipe | null = null;
+
+  onTouchStart(touches: readonly TouchPoint[]): void {
+    if (touches.length !== 1) {
+      this.active = null;
+      return;
+    }
+    const t = touches[0];
+    this.active = {
+      id: t.id,
+      startX: t.x,
+      startY: t.y,
+      axis: 'undecided',
+      fired: false,
+    };
+  }
+
+  onTouchMove(touches: readonly TouchPoint[]): SwipeMoveResult {
+    if (!this.active) {
+      return { lockedHorizontal: false, swipe: null };
+    }
+    if (touches.length !== 1 || touches[0].id !== this.active.id) {
+      this.active = null;
+      return { lockedHorizontal: false, swipe: null };
+    }
+
+    const t = touches[0];
+    const dx = t.x - this.active.startX;
+    const dy = t.y - this.active.startY;
+    const absDx = Math.abs(dx);
+    const absDy = Math.abs(dy);
+
+    if (this.active.axis === 'undecided') {
+      if (Math.hypot(dx, dy) >= SWIPE_LOCK_THRESHOLD_PX) {
+        this.active.axis =
+          absDx >= absDy * SWIPE_AXIS_RATIO ? 'horizontal' : 'vertical';
+      }
+    }
+
+    if (this.active.axis !== 'horizontal') {
+      return { lockedHorizontal: false, swipe: null };
+    }
+
+    if (!this.active.fired && absDx >= SWIPE_TRIGGER_THRESHOLD_PX) {
+      this.active.fired = true;
+      return {
+        lockedHorizontal: true,
+        swipe: {
+          direction: dx < 0 ? 'left' : 'right',
+          startX: this.active.startX,
+          startY: this.active.startY,
+        },
+      };
+    }
+
+    return { lockedHorizontal: true, swipe: null };
+  }
+
+  onTouchEnd(
+    changedTouches: readonly TouchPoint[],
+    remainingTouchCount: number
+  ): SwipeResult | null {
+    const tracked = this.active;
+    if (!tracked) return null;
+
+    const ended = changedTouches.find((t) => t.id === tracked.id);
+    if (!ended) return null;
+
+    this.active = null;
+
+    if (remainingTouchCount > 0 || tracked.fired || tracked.axis === 'vertical') {
+      return null;
+    }
+
+    const dx = ended.x - tracked.startX;
+    const dy = ended.y - tracked.startY;
+    const absDx = Math.abs(dx);
+    const absDy = Math.abs(dy);
+
+    if (
+      absDx >= SWIPE_TRIGGER_THRESHOLD_PX &&
+      (tracked.axis === 'horizontal' || absDx >= absDy * SWIPE_AXIS_RATIO)
+    ) {
+      return {
+        direction: dx < 0 ? 'left' : 'right',
+        startX: tracked.startX,
+        startY: tracked.startY,
+      };
+    }
+
+    return null;
+  }
+
+  onTouchCancel(): void {
+    this.active = null;
+  }
+}
+
+function toTouchPoints(list: TouchList): TouchPoint[] {
+  const points: TouchPoint[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const t = list.item(i);
+    if (t) {
+      points.push({ id: t.identifier, x: t.clientX, y: t.clientY });
+    }
+  }
+  return points;
+}
+
+export interface BindTerminalHorizontalSwipeOptions {
+  terminalEl: HTMLElement;
+  isActive: () => boolean;
+  onSwipe: (direction: SwipeDirection, clientX: number, clientY: number) => void;
+}
+
+export function bindTerminalHorizontalSwipe(
+  options: BindTerminalHorizontalSwipeOptions
+): () => void {
+  const { terminalEl, isActive, onSwipe } = options;
+  const tracker = new TouchHorizontalSwipeTracker();
+
+  const handleTouchStart = (ev: TouchEvent): void => {
+    if (!isActive()) {
+      tracker.onTouchCancel();
+      return;
+    }
+    tracker.onTouchStart(toTouchPoints(ev.touches));
+  };
+
+  const handleTouchMove = (ev: TouchEvent): void => {
+    if (!isActive()) {
+      tracker.onTouchCancel();
+      return;
+    }
+    const result = tracker.onTouchMove(toTouchPoints(ev.touches));
+    if (result.lockedHorizontal) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    if (result.swipe) {
+      onSwipe(result.swipe.direction, result.swipe.startX, result.swipe.startY);
+    }
+  };
+
+  const handleTouchCancel = (): void => {
+    tracker.onTouchCancel();
+  };
+
+  const handleTouchEnd = (ev: TouchEvent): void => {
+    const swipe = tracker.onTouchEnd(
+      toTouchPoints(ev.changedTouches),
+      ev.touches.length
+    );
+    if (swipe && isActive()) {
+      onSwipe(swipe.direction, swipe.startX, swipe.startY);
+    }
+  };
+
+  terminalEl.addEventListener('touchstart', handleTouchStart, { passive: true });
+  terminalEl.addEventListener('touchmove', handleTouchMove, { passive: false });
+  terminalEl.addEventListener('touchcancel', handleTouchCancel, { passive: true });
+  terminalEl.addEventListener('touchend', handleTouchEnd, { passive: true });
+
+  return () => {
+    terminalEl.removeEventListener('touchstart', handleTouchStart);
+    terminalEl.removeEventListener('touchmove', handleTouchMove);
+    terminalEl.removeEventListener('touchcancel', handleTouchCancel);
+    terminalEl.removeEventListener('touchend', handleTouchEnd);
+  };
+}
+
+function getTerminalMouseEncoding(terminal: Terminal): MouseEncoding {
+  const encoding = (
+    terminal as unknown as {
+      _core?: { mouseStateService?: { activeEncoding?: string } };
+    }
+  )._core?.mouseStateService?.activeEncoding;
+  if (encoding === 'SGR' || encoding === 'SGR_PIXELS') {
+    return encoding;
+  }
+  return 'DEFAULT';
+}
+
+export class TouchSwipeAddon implements ITerminalAddon {
+  private unbind: (() => void) | null = null;
+
+  activate(terminal: Terminal): void {
+    const targetEl = terminal.element;
+    if (!targetEl) {
+      throw new Error('TouchSwipeAddon must be loaded after terminal.open()');
+    }
+
+    this.unbind = bindTerminalHorizontalSwipe({
+      terminalEl: targetEl,
+      isActive: () => isWheelMouseTrackingActive(terminal.modes.mouseTrackingMode),
+      onSwipe: (direction, clientX, clientY) => {
+        const screenEl = terminal.screenElement ?? targetEl;
+        const coords = computeTerminalCoords(
+          clientX,
+          clientY,
+          screenEl.getBoundingClientRect(),
+          terminal.cols,
+          terminal.rows
+        );
+        if (!coords) return;
+        const seq = encodeWheelHorizontalEvent(
+          direction,
+          coords,
+          getTerminalMouseEncoding(terminal)
+        );
+        if (seq) {
+          terminal.input(seq, false);
+        }
+      },
+    });
+  }
+
+  dispose(): void {
+    this.unbind?.();
+    this.unbind = null;
+  }
+}

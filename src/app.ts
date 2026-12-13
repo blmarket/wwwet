@@ -21,6 +21,7 @@ import {
 import { checkWebsockify, type WebsockifyCheckResult } from './lib/websockify-check.ts';
 import { checkCapabilities, type CapabilityCheckResult } from './lib/capability-check.ts';
 import { bindVisualViewport } from './lib/viewport.ts';
+import { TouchSwipeAddon } from './lib/touch-swipe.ts';
 
 const DEFAULT_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 10;
@@ -166,6 +167,7 @@ const unicode11 = new Unicode11Addon();
 term.loadAddon(unicode11);
 term.unicode.activeVersion = '11';
 term.open(terminalEl);
+term.loadAddon(new TouchSwipeAddon());
 fitAddon.fit();
 
 let imageAddonLoaded = false;
