@@ -134,9 +134,6 @@ function setPopoverOpen(open: boolean): void {
   sessionHud.classList.toggle('open', open);
   hudTrigger.setAttribute('aria-expanded', String(open));
   terminalEl.inert = open;
-  if (!open && etClient) {
-    term.focus();
-  }
 }
 
 function wsOrigin(): string {

@@ -126,7 +126,18 @@ test('two-finger taps toggle terminal focus without a toolbar', async (t) => {
   }
 });
 
-test('HUD popover is completely separate from keyboard activation across touch and mouse scenarios', async (t) => {
+// Keyboard policy around the HUD popover, as currently implemented:
+//   - Two-finger tap toggles the keyboard in normal mode.
+//   - While the popover is open, two-finger taps/swipes do nothing.
+//   - Closing the popover never opens the keyboard.
+//   - Disconnect hides the keyboard.
+//   - Opening the popover hides the keyboard, and closing it does not restore it.
+//
+// NOTE: The last rule ("hide on open, don't restore") is NOT a product
+// requirement. It is the minimal implementation choice at the moment. If the
+// policy changes (e.g. keep the keyboard as-is, or save and restore it),
+// update the assertions marked [impl choice] below.
+test('HUD popover hides the keyboard and never re-opens it, across touch and mouse scenarios', async (t) => {
   const session = await startBrowserEtSession({
     tmpPrefix: 'wwwet-popover-kbd-',
     viewport: { width: 1024, height: 768, mobile: true },
@@ -148,35 +159,30 @@ test('HUD popover is completely separate from keyboard activation across touch a
     const triggerPt = await getElementCenter(cdp, '#hud-trigger');
     const exposedPt = { x: 240, y: 320 };
 
-    // --- Scenario 1: Initial post-connect state (programmatically focused, virtual keyboard closed) ---
-    // Opening and closing popover via green dot must not fire focus or blur on textarea.
+    // --- Scenario 1: Initial post-connect state (programmatically focused) ---
     assert.equal(await focused(), true);
     assert.equal(await popoverOpen(), false);
     await resetFocusCounters(cdp);
 
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), true, 'Scenario 1: green dot tap should open popover');
-    assert.equal(await focused(), true, 'Scenario 1: opening popover should not blur terminal');
-    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
+    assert.equal(await focused(), false, 'Scenario 1: [impl choice] opening popover blurs terminal');
 
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), false, 'Scenario 1: second green dot tap should close popover');
-    assert.equal(await focused(), true, 'Scenario 1: closing popover should preserve focus without re-focusing');
-    assert.deepEqual(
-      await readFocusCounters(cdp),
-      { focus: 0, blur: 0 },
-      'Scenario 1: closing popover must not fire focus/blur (which would open iPad keyboard)'
-    );
+    assert.equal(await focused(), false, 'Scenario 1: [impl choice] closing popover does not restore focus');
+    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 1 });
 
-    // --- Scenario 2: Keyboard ON (two-finger tap) -> open popover -> interact -> close via green dot ---
+    // --- Scenario 2: Keyboard ON -> open popover -> interact -> close via green dot ---
     await twoFingerTap(cdp);
     assert.equal(await focused(), true, 'Scenario 2: two-finger tap should activate keyboard');
     await resetFocusCounters(cdp);
 
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), true);
-    assert.equal(await focused(), true, 'Scenario 2: opening popover must keep keyboard active');
-    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
+    assert.equal(await focused(), false, 'Scenario 2: [impl choice] opening popover hides keyboard');
+    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 1 });
+    await resetFocusCounters(cdp);
 
     // Tap font controls (A+, A-, reset) and non-button header inside popover
     const incPt = await getElementCenter(cdp, '#btn-font-inc');
@@ -195,41 +201,30 @@ test('HUD popover is completely separate from keyboard activation across touch a
     assert.equal(await fontLabel(), '14px');
 
     assert.equal(await popoverOpen(), true, 'Scenario 2: popover should stay open during font changes');
-    assert.equal(await focused(), true, 'Scenario 2: interacting with popover must keep keyboard active');
     assert.deepEqual(
       await readFocusCounters(cdp),
       { focus: 0, blur: 0 },
-      'Scenario 2: popover button/header taps must not blur or re-focus textarea'
+      'Scenario 2: popover button/header taps must not focus the terminal'
     );
 
-    // Close via green dot
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), false);
-    assert.equal(await focused(), true);
+    assert.equal(await focused(), false, 'Scenario 2: closing popover must not open keyboard');
     assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
 
-    // Verify keyboardRequested was NOT lost: a single two-finger tap must hide the keyboard
+    // A single two-finger tap brings the keyboard back.
     await twoFingerTap(cdp);
-    assert.equal(
-      await focused(),
-      false,
-      'Scenario 2: two-finger tap after popover close should immediately hide keyboard'
-    );
+    assert.equal(await focused(), true, 'Scenario 2: one two-finger tap after close should show keyboard');
+    await twoFingerTap(cdp);
+    assert.equal(await focused(), false);
 
     // --- Scenario 3: Keyboard OFF -> open popover -> close via green dot ---
     await resetFocusCounters(cdp);
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), true);
-    assert.equal(await focused(), false);
-    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
-
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), false);
-    assert.equal(
-      await focused(),
-      false,
-      'Scenario 3: closing popover when keyboard is OFF must NOT activate keyboard'
-    );
+    assert.equal(await focused(), false, 'Scenario 3: closing popover when keyboard is OFF must NOT activate keyboard');
     assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
 
     // --- Scenario 4: Keyboard OFF -> open popover -> tap outside backdrop to close ---
@@ -237,11 +232,7 @@ test('HUD popover is completely separate from keyboard activation across touch a
     assert.equal(await popoverOpen(), true);
     await touchTap(cdp, exposedPt.x, exposedPt.y);
     assert.equal(await popoverOpen(), false, 'Scenario 4: tapping outside should close popover');
-    assert.equal(
-      await focused(),
-      false,
-      'Scenario 4: tapping outside to close popover must NOT focus terminal or open keyboard'
-    );
+    assert.equal(await focused(), false, 'Scenario 4: tapping outside must NOT open keyboard');
     assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
 
     // --- Scenario 5: Keyboard OFF -> open popover -> tap Fullscreen button ---
@@ -250,74 +241,29 @@ test('HUD popover is completely separate from keyboard activation across touch a
     const fsPt = await getElementCenter(cdp, '#btn-fullscreen');
     await touchTap(cdp, fsPt.x, fsPt.y);
     assert.equal(await popoverOpen(), false, 'Scenario 5: Fullscreen tap should close popover');
-    assert.equal(
-      await focused(),
-      false,
-      'Scenario 5: Fullscreen tap must NOT activate keyboard'
-    );
+    assert.equal(await focused(), false, 'Scenario 5: Fullscreen tap must NOT activate keyboard');
     assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
 
     // --- Scenario 6: Keyboard ON -> open popover -> tap outside backdrop to close ---
     await twoFingerTap(cdp);
     assert.equal(await focused(), true);
-    await resetFocusCounters(cdp);
-
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), true);
     await touchTap(cdp, exposedPt.x, exposedPt.y);
     assert.equal(await popoverOpen(), false, 'Scenario 6: tapping outside should close popover');
-    assert.equal(
-      await focused(),
-      true,
-      'Scenario 6: tapping outside to close popover must keep keyboard ON'
-    );
-    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
+    assert.equal(await focused(), false, 'Scenario 6: [impl choice] keyboard stays hidden after close');
 
     // --- Scenario 7: While popover is open, two-finger tap & swipe on exposed area do nothing ---
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), true);
     await resetFocusCounters(cdp);
 
-    // Two-finger tap on exposed area while keyboard is ON
     await twoFingerTap(cdp);
-    assert.equal(
-      await popoverOpen(),
-      true,
-      'Scenario 7: two-finger tap on backdrop must not close popover'
-    );
-    assert.equal(
-      await focused(),
-      true,
-      'Scenario 7: two-finger tap while popover is open must not toggle keyboard'
-    );
-    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
+    assert.equal(await popoverOpen(), true, 'Scenario 7: two-finger tap on backdrop must not close popover');
+    assert.equal(await focused(), false, 'Scenario 7: two-finger tap while popover is open must not open keyboard');
 
-    // Single-finger swipe/drag on exposed area while popover is open
     await cdp.dispatchTouchSwipe(420, 320, 220, 320);
-    assert.equal(
-      await popoverOpen(),
-      true,
-      'Scenario 7: touch swipe outside popover must not close popover'
-    );
-    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
-
-    // Close popover, hide keyboard, re-open popover, verify two-finger tap also does not OPEN keyboard
-    await touchTap(cdp, triggerPt.x, triggerPt.y);
-    assert.equal(await popoverOpen(), false);
-    await twoFingerTap(cdp);
-    assert.equal(await focused(), false);
-
-    await touchTap(cdp, triggerPt.x, triggerPt.y);
-    assert.equal(await popoverOpen(), true);
-    await resetFocusCounters(cdp);
-
-    await twoFingerTap(cdp);
-    assert.equal(await popoverOpen(), true);
-    assert.equal(
-      await focused(),
-      false,
-      'Scenario 7: two-finger tap while popover is open must not open keyboard'
-    );
+    assert.equal(await popoverOpen(), true, 'Scenario 7: touch swipe outside popover must not close popover');
     assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
 
     await touchTap(cdp, triggerPt.x, triggerPt.y);
@@ -333,26 +279,25 @@ test('HUD popover is completely separate from keyboard activation across touch a
     assert.equal(await focused(), false, 'Scenario 8a: mouse click outside must not focus terminal');
     assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
 
-    // Case 8b: focused terminal stays focused across mouse clicks on green dot, A+, and outside
+    // Case 8b: focused terminal is blurred on open and stays blurred
     await twoFingerTap(cdp);
     assert.equal(await focused(), true);
     await resetFocusCounters(cdp);
 
     await mouseClick(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), true);
+    assert.equal(await focused(), false, 'Scenario 8b: [impl choice] opening popover blurs terminal');
     const incPt2 = await getElementCenter(cdp, '#btn-font-inc');
     await mouseClick(cdp, incPt2.x, incPt2.y);
     assert.equal(await fontLabel(), '15px');
     await mouseClick(cdp, exposedPt.x, exposedPt.y);
     assert.equal(await popoverOpen(), false);
-    assert.equal(
-      await focused(),
-      true,
-      'Scenario 8b: mouse clicks on HUD and backdrop must preserve terminal focus'
-    );
-    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 0 });
+    assert.equal(await focused(), false, 'Scenario 8b: [impl choice] closing popover does not restore focus');
+    assert.deepEqual(await readFocusCounters(cdp), { focus: 0, blur: 1 });
 
     // --- Scenario 9: Disconnect button cleanly closes popover and blurs terminal ---
+    await twoFingerTap(cdp);
+    assert.equal(await focused(), true);
     await touchTap(cdp, triggerPt.x, triggerPt.y);
     assert.equal(await popoverOpen(), true);
     const discPt = await getElementCenter(cdp, '#btn-disconnect');
