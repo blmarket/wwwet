@@ -150,6 +150,11 @@ Then open `http://127.0.0.1:5173`.
 
 </details>
 
+## iPad keyboard
+
+Tap the terminal with two fingers together to show or hide the on-screen
+keyboard.
+
 ## Deployment with Caddy
 
 WebAuthn requires HTTPS outside of `localhost`. In production, bind `websockify` to loopback and let [Caddy](https://caddyserver.com/) handle TLS, security headers, static assets, and WebSocket proxying.

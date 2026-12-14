@@ -21,7 +21,7 @@ import {
 import { checkWebsockify, type WebsockifyCheckResult } from './lib/websockify-check.ts';
 import { checkCapabilities, type CapabilityCheckResult } from './lib/capability-check.ts';
 import { bindVisualViewport } from './lib/viewport.ts';
-import { TouchSwipeAddon } from './lib/touch-swipe.ts';
+import { bindTwoFingerTap, TouchSwipeAddon } from './lib/touch-swipe.ts';
 
 const DEFAULT_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 10;
@@ -407,7 +407,25 @@ const sendResize = (force = false): void => {
     etClient.resize(term.cols, term.rows);
   }
 };
-bindVisualViewport(() => sendResize());
+// Programmatic focus after connecting does not necessarily open the iPad
+// keyboard. Remember gesture requests for floating keyboards without an inset.
+let keyboardRequested = false;
+const keyboardOpen = () => document.documentElement.classList.contains('keyboard-open');
+term.textarea?.addEventListener('blur', () => { keyboardRequested = false; });
+bindTwoFingerTap(terminalEl, () => {
+  if (!etClient || terminalEl.inert) return;
+  const hide = keyboardOpen() || keyboardRequested;
+  // Re-focus synchronously within the touch gesture, even if already focused.
+  term.blur();
+  if (!hide) {
+    term.focus();
+    keyboardRequested = true;
+  }
+});
+bindVisualViewport(() => {
+  if (keyboardOpen()) keyboardRequested = false;
+  sendResize();
+});
 sendResize();
 
 let currentFontSize = DEFAULT_FONT_SIZE;

@@ -319,3 +319,39 @@ export class TouchSwipeAddon implements ITerminalAddon {
     this.unbind = null;
   }
 }
+
+// Recognize a short, stationary pair independently of terminal mouse tracking.
+// Leave scrolling and pinch gestures to the browser until a tap is confirmed.
+export function bindTwoFingerTap(element: HTMLElement, onTap: () => void): void {
+  const starts = new Map<number, Touch>();
+  let startedAt = 0;
+  let cancelled = false;
+
+  element.addEventListener('touchstart', (event) => {
+    if (event.touches.length === event.changedTouches.length) {
+      starts.clear();
+      startedAt = event.timeStamp;
+      cancelled = false;
+    }
+    for (const touch of event.changedTouches) starts.set(touch.identifier, touch);
+    if (starts.size > 2 || starts.size !== event.touches.length) cancelled = true;
+  }, { passive: true });
+
+  function checkMovement(event: TouchEvent): void {
+    for (const touch of event.changedTouches) {
+      const start = starts.get(touch.identifier);
+      if (!start || Math.hypot(touch.clientX - start.clientX, touch.clientY - start.clientY) > 12) {
+        cancelled = true;
+      }
+    }
+  }
+
+  element.addEventListener('touchmove', checkMovement, { passive: true });
+  element.addEventListener('touchcancel', () => { cancelled = true; });
+  element.addEventListener('touchend', (event) => {
+    checkMovement(event);
+    if (cancelled || starts.size !== 2 || event.timeStamp - startedAt > 300) return;
+    event.preventDefault();
+    if (event.touches.length === 0) onTap();
+  }, { passive: false });
+}
