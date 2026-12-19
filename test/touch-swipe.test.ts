@@ -1,17 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MOUSE_RELEASE_BUTTON_CODE,
+  MOUSE_RIGHT_BUTTON_CODE,
   MOUSE_WHEEL_LEFT_CODE,
   MOUSE_WHEEL_RIGHT_CODE,
   SWIPE_LOCK_THRESHOLD_PX,
   SWIPE_TRIGGER_THRESHOLD_PX,
   TouchHorizontalSwipeTracker,
+  TouchSwipeAddon,
   bindTerminalHorizontalSwipe,
   computeTerminalCoords,
+  encodeRightClickEvent,
   encodeWheelHorizontalEvent,
   isWheelMouseTrackingActive,
+  type MouseTrackingMode,
   type SwipeDirection,
 } from '../src/lib/touch-swipe.ts';
+import xterm, { type Terminal } from '@xterm/xterm';
 
 test('isWheelMouseTrackingActive matches VT200, DRAG, and ANY only', () => {
   assert.equal(isWheelMouseTrackingActive('none'), false);
@@ -247,4 +253,138 @@ test('bindTerminalHorizontalSwipe suppresses bubbling on horizontal lock and res
 
   unbind();
   assert.equal(listeners.size, 0);
+});
+
+test('encodeRightClickEvent encodes SGR, SGR_PIXELS, and DEFAULT press and release', () => {
+  const coords = { col: 12, row: 5, x: 115, y: 84 };
+
+  assert.equal(encodeRightClickEvent(coords, 'SGR', false), '\x1b[<2;12;5M');
+  assert.equal(encodeRightClickEvent(coords, 'SGR', true), '\x1b[<2;12;5m');
+
+  assert.equal(encodeRightClickEvent(coords, 'SGR_PIXELS', false), '\x1b[<2;115;84M');
+  assert.equal(encodeRightClickEvent(coords, 'SGR_PIXELS', true), '\x1b[<2;115;84m');
+
+  assert.equal(
+    encodeRightClickEvent(coords, 'DEFAULT', false),
+    `\x1b[M${String.fromCharCode(MOUSE_RIGHT_BUTTON_CODE + 32, 12 + 32, 5 + 32)}`
+  );
+  assert.equal(
+    encodeRightClickEvent(coords, 'DEFAULT', true),
+    `\x1b[M${String.fromCharCode(MOUSE_RELEASE_BUTTON_CODE + 32, 12 + 32, 5 + 32)}`
+  );
+
+  assert.equal(
+    encodeRightClickEvent({ col: 224, row: 1, x: 0, y: 0 }, 'DEFAULT', false),
+    ''
+  );
+});
+
+test('TouchSwipeAddon maps -xterm-gesturecontextmenu on screenElement to right click', () => {
+  const elListeners = new Map<string, (ev: Event) => void>();
+  const screenListeners = new Map<string, (ev: Event) => void>();
+
+  const mockEl = {
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      elListeners.set(type, fn);
+    },
+    removeEventListener(type: string) {
+      elListeners.delete(type);
+    },
+  } as unknown as HTMLElement;
+
+  const mockScreenEl = {
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      screenListeners.set(type, fn);
+    },
+    removeEventListener(type: string) {
+      screenListeners.delete(type);
+    },
+    getBoundingClientRect() {
+      return { left: 10, top: 20, width: 800, height: 480 };
+    },
+  } as unknown as HTMLElement;
+
+  let mouseTrackingMode: MouseTrackingMode = 'vt200';
+  const inputs: Array<{ data: string; wasUserInput: boolean }> = [];
+
+  const mockTerminal = {
+    element: mockEl,
+    screenElement: mockScreenEl,
+    cols: 80,
+    rows: 24,
+    modes: {
+      get mouseTrackingMode() {
+        return mouseTrackingMode;
+      },
+    },
+    _core: {
+      mouseStateService: { activeEncoding: 'SGR' },
+    },
+    input(data: string, wasUserInput: boolean) {
+      inputs.push({ data, wasUserInput });
+    },
+  } as unknown as Terminal;
+
+  const addon = new TouchSwipeAddon();
+  addon.onBinary(() => assert.fail('SGR should use terminal text input'));
+  addon.activate(mockTerminal);
+
+  const emitContextMenu = (pageX: number, pageY: number) => {
+    const fn = screenListeners.get('-xterm-gesturecontextmenu');
+    assert.ok(fn, '-xterm-gesturecontextmenu listener should be registered on screenElement');
+    fn({ pageX, pageY } as unknown as Event);
+  };
+
+  // vt200 -> sends press + release
+  emitContextMenu(35, 65);
+  assert.deepEqual(inputs, [{ data: '\x1b[<2;3;3M\x1b[<2;3;3m', wasUserInput: false }]);
+
+  // x10 -> sends press only
+  mouseTrackingMode = 'x10';
+  emitContextMenu(15, 25);
+  assert.deepEqual(inputs[1], { data: '\x1b[<2;1;1M', wasUserInput: false });
+
+  // none -> ignored
+  mouseTrackingMode = 'none';
+  emitContextMenu(15, 25);
+  assert.equal(inputs.length, 2);
+
+  addon.dispose();
+  assert.equal(elListeners.size, 0);
+  assert.equal(screenListeners.size, 0);
+});
+
+test('DEFAULT long press and swipe preserve raw coordinate bytes at column 96 and row 223', () => {
+  const screen = Object.assign(new EventTarget(), {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 2230, height: 2230 }),
+  });
+  const reports: Uint8Array[] = [];
+  const terminal = new xterm.Terminal({ cols: 223, rows: 223 });
+  Object.defineProperties(terminal, {
+    element: { value: screen },
+    screenElement: { value: screen },
+    modes: { value: { mouseTrackingMode: 'vt200' } },
+  });
+  const addon = new TouchSwipeAddon();
+  terminal.loadAddon(addon);
+  const subscription = addon.onBinary(() => assert.fail('Disposed listener was called'));
+  subscription.dispose();
+  terminal.onBinary(() => assert.fail('Touch reports should only use addon.onBinary'));
+  addon.onBinary((data) => reports.push(Uint8Array.from(data, char => char.charCodeAt(0))));
+  terminal.onData(() => assert.fail('Legacy reports must use binary input'));
+
+  screen.dispatchEvent(Object.assign(new Event('-xterm-gesturecontextmenu'), {
+    pageX: 955, pageY: 2225,
+  }));
+  for (const [type, clientX] of [['touchstart', 955], ['touchmove', 855]] as const) {
+    screen.dispatchEvent(Object.assign(new Event(type), {
+      touches: { length: 1, item: () => ({ identifier: 1, clientX, clientY: 2225 }) },
+    }));
+  }
+  terminal.dispose();
+
+  assert.deepEqual(reports, [
+    Uint8Array.of(27, 91, 77, 34, 0x80, 0xff, 27, 91, 77, 35, 0x80, 0xff),
+    Uint8Array.of(27, 91, 77, 98, 0x80, 0xff),
+  ]);
 });

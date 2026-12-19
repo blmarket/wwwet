@@ -164,7 +164,8 @@ const unicode11 = new Unicode11Addon();
 term.loadAddon(unicode11);
 term.unicode.activeVersion = '11';
 term.open(terminalEl);
-term.loadAddon(new TouchSwipeAddon());
+const touchSwipe = new TouchSwipeAddon();
+term.loadAddon(touchSwipe);
 fitAddon.fit();
 
 let imageAddonLoaded = false;
@@ -392,6 +393,14 @@ authKeysOut.addEventListener('click', () => {
 term.onData((data) => {
   if (etClient) etClient.sendInput(data);
 });
+
+function sendBinary(data: string): void {
+  // xterm encodes each legacy mouse byte as one character.
+  etClient?.sendInput(Uint8Array.from(data, (char) => char.charCodeAt(0)));
+}
+
+term.onBinary(sendBinary);
+touchSwipe.onBinary(sendBinary);
 
 let lastSentCols = 0;
 let lastSentRows = 0;

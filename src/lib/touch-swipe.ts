@@ -10,6 +10,8 @@ export const SWIPE_LOCK_THRESHOLD_PX = 12;
 export const SWIPE_TRIGGER_THRESHOLD_PX = 48;
 export const SWIPE_AXIS_RATIO = 1.5;
 
+export const MOUSE_RIGHT_BUTTON_CODE = 2;
+export const MOUSE_RELEASE_BUTTON_CODE = 3;
 export const MOUSE_WHEEL_LEFT_CODE = 66;
 export const MOUSE_WHEEL_RIGHT_CODE = 67;
 
@@ -80,6 +82,26 @@ export function encodeWheelHorizontalEvent(
     return `\x1b[<${code};${coords.x};${coords.y}M`;
   }
   const b = code + 32;
+  const cx = coords.col + 32;
+  const cy = coords.row + 32;
+  if (b > 255 || cx > 255 || cy > 255) {
+    return '';
+  }
+  return `\x1b[M${String.fromCharCode(b, cx, cy)}`;
+}
+
+export function encodeRightClickEvent(
+  coords: TerminalMouseCoords,
+  encoding: MouseEncoding,
+  release = false
+): string {
+  if (encoding === 'SGR') {
+    return `\x1b[<${MOUSE_RIGHT_BUTTON_CODE};${coords.col};${coords.row}${release ? 'm' : 'M'}`;
+  }
+  if (encoding === 'SGR_PIXELS') {
+    return `\x1b[<${MOUSE_RIGHT_BUTTON_CODE};${coords.x};${coords.y}${release ? 'm' : 'M'}`;
+  }
+  const b = (release ? MOUSE_RELEASE_BUTTON_CODE : MOUSE_RIGHT_BUTTON_CODE) + 32;
   const cx = coords.col + 32;
   const cy = coords.row + 32;
   if (b > 255 || cx > 255 || cy > 255) {
@@ -283,17 +305,34 @@ function getTerminalMouseEncoding(terminal: Terminal): MouseEncoding {
 export class TouchSwipeAddon implements ITerminalAddon {
   private unbind: (() => void) | null = null;
 
+  private readonly binaryListeners = new Set<(data: string) => void>();
+
+  /** Like Terminal.onBinary, each character represents one byte. */
+  onBinary(listener: (data: string) => void) {
+    this.binaryListeners.add(listener);
+    return { dispose: () => { this.binaryListeners.delete(listener); } };
+  }
+
   activate(terminal: Terminal): void {
     const targetEl = terminal.element;
     if (!targetEl) {
       throw new Error('TouchSwipeAddon must be loaded after terminal.open()');
     }
 
-    this.unbind = bindTerminalHorizontalSwipe({
+    const screenEl = terminal.screenElement ?? targetEl;
+    const sendReport = (report: string, encoding: MouseEncoding): void => {
+      if (!report) return;
+      if (encoding === 'DEFAULT') {
+        // Legacy coordinates are single bytes, even above ASCII.
+        for (const listener of this.binaryListeners) listener(report);
+      } else {
+        terminal.input(report, false);
+      }
+    };
+    const unbindSwipe = bindTerminalHorizontalSwipe({
       terminalEl: targetEl,
       isActive: () => isWheelMouseTrackingActive(terminal.modes.mouseTrackingMode),
       onSwipe: (direction, clientX, clientY) => {
-        const screenEl = terminal.screenElement ?? targetEl;
         const coords = computeTerminalCoords(
           clientX,
           clientY,
@@ -302,21 +341,43 @@ export class TouchSwipeAddon implements ITerminalAddon {
           terminal.rows
         );
         if (!coords) return;
-        const seq = encodeWheelHorizontalEvent(
-          direction,
-          coords,
-          getTerminalMouseEncoding(terminal)
-        );
-        if (seq) {
-          terminal.input(seq, false);
-        }
+        const encoding = getTerminalMouseEncoding(terminal);
+        sendReport(encodeWheelHorizontalEvent(direction, coords, encoding), encoding);
       },
     });
+
+    const handleGestureContextMenu = (ev: Event): void => {
+      const mode = terminal.modes.mouseTrackingMode;
+      if (mode === 'none') return;
+      const { pageX, pageY } = ev as Event & { pageX: number; pageY: number };
+      if (!Number.isFinite(pageX) || !Number.isFinite(pageY)) return;
+      const scrollX = typeof window !== 'undefined' ? window.scrollX : 0;
+      const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+      const coords = computeTerminalCoords(
+        pageX - scrollX,
+        pageY - scrollY,
+        screenEl.getBoundingClientRect(),
+        terminal.cols,
+        terminal.rows
+      );
+      if (!coords) return;
+      const encoding = getTerminalMouseEncoding(terminal);
+      const press = encodeRightClickEvent(coords, encoding, false);
+      const release = mode === 'x10' ? '' : encodeRightClickEvent(coords, encoding, true);
+      sendReport(press + release, encoding);
+    };
+    screenEl.addEventListener('-xterm-gesturecontextmenu', handleGestureContextMenu);
+
+    this.unbind = () => {
+      unbindSwipe();
+      screenEl.removeEventListener('-xterm-gesturecontextmenu', handleGestureContextMenu);
+    };
   }
 
   dispose(): void {
     this.unbind?.();
     this.unbind = null;
+    this.binaryListeners.clear();
   }
 }
 
