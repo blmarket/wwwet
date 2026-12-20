@@ -10,7 +10,7 @@ export const SWIPE_LOCK_THRESHOLD_PX = 12;
 export const SWIPE_TRIGGER_THRESHOLD_PX = 48;
 export const SWIPE_AXIS_RATIO = 1.5;
 
-export const MOUSE_RIGHT_BUTTON_CODE = 2;
+export const MOUSE_BUTTON_8_CODE = 128;
 export const MOUSE_RELEASE_BUTTON_CODE = 3;
 export const MOUSE_WHEEL_LEFT_CODE = 66;
 export const MOUSE_WHEEL_RIGHT_CODE = 67;
@@ -90,18 +90,18 @@ export function encodeWheelHorizontalEvent(
   return `\x1b[M${String.fromCharCode(b, cx, cy)}`;
 }
 
-export function encodeRightClickEvent(
+export function encodeButton8ClickEvent(
   coords: TerminalMouseCoords,
   encoding: MouseEncoding,
   release = false
 ): string {
   if (encoding === 'SGR') {
-    return `\x1b[<${MOUSE_RIGHT_BUTTON_CODE};${coords.col};${coords.row}${release ? 'm' : 'M'}`;
+    return `\x1b[<${MOUSE_BUTTON_8_CODE};${coords.col};${coords.row}${release ? 'm' : 'M'}`;
   }
   if (encoding === 'SGR_PIXELS') {
-    return `\x1b[<${MOUSE_RIGHT_BUTTON_CODE};${coords.x};${coords.y}${release ? 'm' : 'M'}`;
+    return `\x1b[<${MOUSE_BUTTON_8_CODE};${coords.x};${coords.y}${release ? 'm' : 'M'}`;
   }
-  const b = (release ? MOUSE_RELEASE_BUTTON_CODE : MOUSE_RIGHT_BUTTON_CODE) + 32;
+  const b = (release ? MOUSE_RELEASE_BUTTON_CODE : MOUSE_BUTTON_8_CODE) + 32;
   const cx = coords.col + 32;
   const cy = coords.row + 32;
   if (b > 255 || cx > 255 || cy > 255) {
@@ -362,8 +362,8 @@ export class TouchSwipeAddon implements ITerminalAddon {
       );
       if (!coords) return;
       const encoding = getTerminalMouseEncoding(terminal);
-      const press = encodeRightClickEvent(coords, encoding, false);
-      const release = mode === 'x10' ? '' : encodeRightClickEvent(coords, encoding, true);
+      const press = encodeButton8ClickEvent(coords, encoding, false);
+      const release = mode === 'x10' ? '' : encodeButton8ClickEvent(coords, encoding, true);
       sendReport(press + release, encoding);
     };
     screenEl.addEventListener('-xterm-gesturecontextmenu', handleGestureContextMenu);

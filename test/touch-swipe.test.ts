@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MOUSE_RELEASE_BUTTON_CODE,
-  MOUSE_RIGHT_BUTTON_CODE,
+  MOUSE_BUTTON_8_CODE,
   MOUSE_WHEEL_LEFT_CODE,
   MOUSE_WHEEL_RIGHT_CODE,
   SWIPE_LOCK_THRESHOLD_PX,
@@ -11,7 +11,7 @@ import {
   TouchSwipeAddon,
   bindTerminalHorizontalSwipe,
   computeTerminalCoords,
-  encodeRightClickEvent,
+  encodeButton8ClickEvent,
   encodeWheelHorizontalEvent,
   isWheelMouseTrackingActive,
   type MouseTrackingMode,
@@ -255,31 +255,31 @@ test('bindTerminalHorizontalSwipe suppresses bubbling on horizontal lock and res
   assert.equal(listeners.size, 0);
 });
 
-test('encodeRightClickEvent encodes SGR, SGR_PIXELS, and DEFAULT press and release', () => {
+test('encodeButton8ClickEvent encodes SGR, SGR_PIXELS, and DEFAULT press and release', () => {
   const coords = { col: 12, row: 5, x: 115, y: 84 };
 
-  assert.equal(encodeRightClickEvent(coords, 'SGR', false), '\x1b[<2;12;5M');
-  assert.equal(encodeRightClickEvent(coords, 'SGR', true), '\x1b[<2;12;5m');
+  assert.equal(encodeButton8ClickEvent(coords, 'SGR', false), '\x1b[<128;12;5M');
+  assert.equal(encodeButton8ClickEvent(coords, 'SGR', true), '\x1b[<128;12;5m');
 
-  assert.equal(encodeRightClickEvent(coords, 'SGR_PIXELS', false), '\x1b[<2;115;84M');
-  assert.equal(encodeRightClickEvent(coords, 'SGR_PIXELS', true), '\x1b[<2;115;84m');
+  assert.equal(encodeButton8ClickEvent(coords, 'SGR_PIXELS', false), '\x1b[<128;115;84M');
+  assert.equal(encodeButton8ClickEvent(coords, 'SGR_PIXELS', true), '\x1b[<128;115;84m');
 
   assert.equal(
-    encodeRightClickEvent(coords, 'DEFAULT', false),
-    `\x1b[M${String.fromCharCode(MOUSE_RIGHT_BUTTON_CODE + 32, 12 + 32, 5 + 32)}`
+    encodeButton8ClickEvent(coords, 'DEFAULT', false),
+    `\x1b[M${String.fromCharCode(MOUSE_BUTTON_8_CODE + 32, 12 + 32, 5 + 32)}`
   );
   assert.equal(
-    encodeRightClickEvent(coords, 'DEFAULT', true),
+    encodeButton8ClickEvent(coords, 'DEFAULT', true),
     `\x1b[M${String.fromCharCode(MOUSE_RELEASE_BUTTON_CODE + 32, 12 + 32, 5 + 32)}`
   );
 
   assert.equal(
-    encodeRightClickEvent({ col: 224, row: 1, x: 0, y: 0 }, 'DEFAULT', false),
+    encodeButton8ClickEvent({ col: 224, row: 1, x: 0, y: 0 }, 'DEFAULT', false),
     ''
   );
 });
 
-test('TouchSwipeAddon maps -xterm-gesturecontextmenu on screenElement to right click', () => {
+test('TouchSwipeAddon maps -xterm-gesturecontextmenu on screenElement to button 8', () => {
   const elListeners = new Map<string, (ev: Event) => void>();
   const screenListeners = new Map<string, (ev: Event) => void>();
 
@@ -337,12 +337,12 @@ test('TouchSwipeAddon maps -xterm-gesturecontextmenu on screenElement to right c
 
   // vt200 -> sends press + release
   emitContextMenu(35, 65);
-  assert.deepEqual(inputs, [{ data: '\x1b[<2;3;3M\x1b[<2;3;3m', wasUserInput: false }]);
+  assert.deepEqual(inputs, [{ data: '\x1b[<128;3;3M\x1b[<128;3;3m', wasUserInput: false }]);
 
   // x10 -> sends press only
   mouseTrackingMode = 'x10';
   emitContextMenu(15, 25);
-  assert.deepEqual(inputs[1], { data: '\x1b[<2;1;1M', wasUserInput: false });
+  assert.deepEqual(inputs[1], { data: '\x1b[<128;1;1M', wasUserInput: false });
 
   // none -> ignored
   mouseTrackingMode = 'none';
@@ -384,7 +384,7 @@ test('DEFAULT long press and swipe preserve raw coordinate bytes at column 96 an
   terminal.dispose();
 
   assert.deepEqual(reports, [
-    Uint8Array.of(27, 91, 77, 34, 0x80, 0xff, 27, 91, 77, 35, 0x80, 0xff),
+    Uint8Array.of(27, 91, 77, 160, 0x80, 0xff, 27, 91, 77, 35, 0x80, 0xff),
     Uint8Array.of(27, 91, 77, 98, 0x80, 0xff),
   ]);
 });
