@@ -22,6 +22,7 @@ function writeMouseRecorderApp(
   opts: {
     logPath: string;
     phase1Path: string;
+    phaseAnyPath: string;
     phasePixelsPath: string;
     phaseSgrRestoredPath: string;
     phase2Path: string;
@@ -33,6 +34,7 @@ function writeMouseRecorderApp(
 
 const LOG_PATH = ${JSON.stringify(opts.logPath)};
 const PHASE1_PATH = ${JSON.stringify(opts.phase1Path)};
+const PHASE_ANY_PATH = ${JSON.stringify(opts.phaseAnyPath)};
 const PHASE_PIXELS_PATH = ${JSON.stringify(opts.phasePixelsPath)};
 const PHASE_SGR_RESTORED_PATH = ${JSON.stringify(opts.phaseSgrRestoredPath)};
 const PHASE2_PATH = ${JSON.stringify(opts.phase2Path)};
@@ -55,7 +57,11 @@ try {
   process.stdin.on('data', (chunk) => {
     const raw = chunk.toString('latin1');
     fs.appendFileSync(LOG_PATH, JSON.stringify({ raw }) + '\\n');
-    if (raw === 'P') {
+    if (raw === 'A') {
+      // Enable ANY-event + SGR mouse tracking (matching tiri menu/dashboard mode)
+      process.stdout.write('\\x1b[?1006l\\x1b[?1000l\\x1b[?1002l\\x1b[?1003l\\x1b[?1006h\\x1b[?1000h\\x1b[?1002h\\x1b[?1003h');
+      fs.writeFileSync(PHASE_ANY_PATH, 'ready');
+    } else if (raw === 'P') {
       // Enable SGR pixel mode (DECSET 1016)
       process.stdout.write('\\x1b[?1016h');
       fs.writeFileSync(PHASE_PIXELS_PATH, 'ready');
@@ -69,10 +75,10 @@ try {
       fs.writeFileSync(PHASE2_PATH, 'ready');
     } else if (raw === '2') {
       // Phase 3: disable mouse tracking completely
-      process.stdout.write('\\x1b[?1000l');
+      process.stdout.write('\\x1b[?1000l\\x1b[?1002l\\x1b[?1003l');
       fs.writeFileSync(PHASE3_PATH, 'ready');
     } else if (raw === 'q') {
-      process.stdout.write('\\x1b[?1000l\\x1b[?1006l\\x1b[?1016l');
+      process.stdout.write('\\x1b[?1000l\\x1b[?1002l\\x1b[?1003l\\x1b[?1006l\\x1b[?1016l');
       process.exit(0);
     }
   });
@@ -230,6 +236,7 @@ test('E2E: horizontal touch swipe sends mouse wheel left/right events over live 
   const recorderScriptPath = path.join(tmpDir, 'mouse-recorder.mjs');
   const mouseLogPath = path.join(tmpDir, 'mouse-events.jsonl');
   const phase1Path = path.join(tmpDir, 'phase1.ready');
+  const phaseAnyPath = path.join(tmpDir, 'phase-any.ready');
   const phasePixelsPath = path.join(tmpDir, 'phase-pixels.ready');
   const phaseSgrRestoredPath = path.join(tmpDir, 'phase-sgr-restored.ready');
   const phase2Path = path.join(tmpDir, 'phase2.ready');
@@ -238,6 +245,7 @@ test('E2E: horizontal touch swipe sends mouse wheel left/right events over live 
   writeMouseRecorderApp(recorderScriptPath, {
     logPath: mouseLogPath,
     phase1Path,
+    phaseAnyPath,
     phasePixelsPath,
     phaseSgrRestoredPath,
     phase2Path,
@@ -338,6 +346,77 @@ test('E2E: horizontal touch swipe sends mouse wheel left/right events over live 
       `[sgr_right] Expected exactly one SGR wheel-right report at starting cell ` +
         `(${expectedRightStartCell.col},${expectedRightStartCell.row}) with no vertical wheel, ` +
         `observed: ${JSON.stringify(rightOutput)}`
+    );
+
+    // Single-finger tap -> SGR button 1 press + release
+    const tapPoint = { x: 340, y: 250 };
+    const expectedTapCell = expectedCellFromGeometry(geom, tapPoint.x, tapPoint.y);
+    const tapOutput = await captureIsolatedGesture('sgr_tap', async () => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ id: 1, x: tapPoint.x, y: tapPoint.y }],
+      });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+    });
+    const tapEvents = parseSgrMouseEvents(tapOutput);
+    assert.deepEqual(
+      tapEvents.map((e) => e.seq),
+      [
+        `\x1b[<0;${expectedTapCell.col};${expectedTapCell.row}M`,
+        `\x1b[<0;${expectedTapCell.col};${expectedTapCell.row}m`,
+      ],
+      `[sgr_tap] Expected button 1 press + release at (${expectedTapCell.col},${expectedTapCell.row}), ` +
+        `observed: ${JSON.stringify(tapOutput)}`
+    );
+
+    // Two-finger tap -> must not send mouse click reports
+    const twoFingerTapOutput = await captureIsolatedGesture('sgr_two_finger_tap', async () => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [
+          { id: 1, x: 260, y: 240 },
+          { id: 2, x: 360, y: 240 },
+        ],
+      });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+    });
+    assert.deepEqual(
+      parseSgrMouseEvents(twoFingerTapOutput),
+      [],
+      `[sgr_two_finger_tap] Expected no mouse click on two-finger tap, observed: ${JSON.stringify(twoFingerTapOutput)}`
+    );
+
+    // ANY-event SGR mode (?1000h + ?1002h + ?1003h + ?1006h, as used by tiri menus/dashboard)
+    await cdp.pressKey('A', 'A');
+    await waitForCondition(async () => fs.existsSync(phaseAnyPath), 5000);
+    await waitTwoFrames(cdp);
+
+    const anyTapPoint = { x: 420, y: 310 };
+    const expectedAnyTapCell = expectedCellFromGeometry(geom, anyTapPoint.x, anyTapPoint.y);
+    const anyTapOutput = await captureIsolatedGesture('sgr_any_tap', async () => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ id: 1, x: anyTapPoint.x, y: anyTapPoint.y }],
+      });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+    });
+    assert.deepEqual(
+      parseSgrMouseEvents(anyTapOutput).map((e) => e.seq),
+      [
+        `\x1b[<0;${expectedAnyTapCell.col};${expectedAnyTapCell.row}M`,
+        `\x1b[<0;${expectedAnyTapCell.col};${expectedAnyTapCell.row}m`,
+      ],
+      `[sgr_any_tap] Expected button 1 press + release in ANY mode at ` +
+        `(${expectedAnyTapCell.col},${expectedAnyTapCell.row}), observed: ${JSON.stringify(anyTapOutput)}`
     );
 
     // --- SGR pixel mode (DECSET 1016) ---
@@ -562,6 +641,14 @@ test('E2E: horizontal touch swipe sends mouse wheel left/right events over live 
     await waitTwoFrames(cdp);
 
     const disabledOutput = await captureIsolatedGesture('tracking_disabled', async () => {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ id: 1, x: 340, y: 250 }],
+      });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
       await cdp.dispatchTouchSwipe(480, 260, 280, 260);
       await cdp.dispatchTouchSwipe(280, 260, 480, 260);
     });

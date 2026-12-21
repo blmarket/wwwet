@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MOUSE_BUTTON_1_CODE,
   MOUSE_RELEASE_BUTTON_CODE,
   MOUSE_BUTTON_8_CODE,
   MOUSE_WHEEL_LEFT_CODE,
@@ -11,6 +12,7 @@ import {
   TouchSwipeAddon,
   bindTerminalHorizontalSwipe,
   computeTerminalCoords,
+  encodeButton1ClickEvent,
   encodeButton8ClickEvent,
   encodeWheelHorizontalEvent,
   isWheelMouseTrackingActive,
@@ -255,6 +257,30 @@ test('bindTerminalHorizontalSwipe suppresses bubbling on horizontal lock and res
   assert.equal(listeners.size, 0);
 });
 
+test('encodeButton1ClickEvent encodes SGR, SGR_PIXELS, and DEFAULT press and release', () => {
+  const coords = { col: 12, row: 5, x: 115, y: 84 };
+
+  assert.equal(encodeButton1ClickEvent(coords, 'SGR', false), '\x1b[<0;12;5M');
+  assert.equal(encodeButton1ClickEvent(coords, 'SGR', true), '\x1b[<0;12;5m');
+
+  assert.equal(encodeButton1ClickEvent(coords, 'SGR_PIXELS', false), '\x1b[<0;115;84M');
+  assert.equal(encodeButton1ClickEvent(coords, 'SGR_PIXELS', true), '\x1b[<0;115;84m');
+
+  assert.equal(
+    encodeButton1ClickEvent(coords, 'DEFAULT', false),
+    `\x1b[M${String.fromCharCode(MOUSE_BUTTON_1_CODE + 32, 12 + 32, 5 + 32)}`
+  );
+  assert.equal(
+    encodeButton1ClickEvent(coords, 'DEFAULT', true),
+    `\x1b[M${String.fromCharCode(MOUSE_RELEASE_BUTTON_CODE + 32, 12 + 32, 5 + 32)}`
+  );
+
+  assert.equal(
+    encodeButton1ClickEvent({ col: 224, row: 1, x: 0, y: 0 }, 'DEFAULT', false),
+    ''
+  );
+});
+
 test('encodeButton8ClickEvent encodes SGR, SGR_PIXELS, and DEFAULT press and release', () => {
   const coords = { col: 12, row: 5, x: 115, y: 84 };
 
@@ -279,25 +305,186 @@ test('encodeButton8ClickEvent encodes SGR, SGR_PIXELS, and DEFAULT press and rel
   );
 });
 
-test('TouchSwipeAddon maps -xterm-gesturecontextmenu on screenElement to button 8', () => {
-  const elListeners = new Map<string, (ev: Event) => void>();
-  const screenListeners = new Map<string, (ev: Event) => void>();
+test('TouchSwipeAddon maps -xterm-gesturetap on screenElement to button 1 and suppresses multi-touch/swipe', () => {
+  const elListeners = new Map<string, Set<(ev: Event) => void>>();
+  const screenListeners = new Map<string, Set<(ev: Event) => void>>();
 
+  const addTo = (map: Map<string, Set<(ev: Event) => void>>, type: string, fn: (ev: Event) => void) => {
+    let set = map.get(type);
+    if (!set) {
+      set = new Set();
+      map.set(type, set);
+    }
+    set.add(fn);
+  };
+  const removeFrom = (map: Map<string, Set<(ev: Event) => void>>, type: string, fn: (ev: Event) => void) => {
+    const set = map.get(type);
+    if (!set) return;
+    set.delete(fn);
+    if (set.size === 0) map.delete(type);
+  };
+  const dispatch = (map: Map<string, Set<(ev: Event) => void>>, type: string, ev: unknown) => {
+    for (const fn of map.get(type) ?? []) {
+      fn(ev as Event);
+    }
+  };
+
+  let inert = false;
   const mockEl = {
-    addEventListener(type: string, fn: (ev: Event) => void) {
-      elListeners.set(type, fn);
+    get inert() {
+      return inert;
     },
-    removeEventListener(type: string) {
-      elListeners.delete(type);
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      addTo(elListeners, type, fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      removeFrom(elListeners, type, fn);
     },
   } as unknown as HTMLElement;
 
   const mockScreenEl = {
     addEventListener(type: string, fn: (ev: Event) => void) {
-      screenListeners.set(type, fn);
+      addTo(screenListeners, type, fn);
     },
-    removeEventListener(type: string) {
-      screenListeners.delete(type);
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      removeFrom(screenListeners, type, fn);
+    },
+    getBoundingClientRect() {
+      return { left: 10, top: 20, width: 800, height: 480 };
+    },
+  } as unknown as HTMLElement;
+
+  let mouseTrackingMode: MouseTrackingMode = 'any';
+  const inputs: Array<{ data: string; wasUserInput: boolean }> = [];
+
+  const mockTerminal = {
+    element: mockEl,
+    screenElement: mockScreenEl,
+    cols: 80,
+    rows: 24,
+    modes: {
+      get mouseTrackingMode() {
+        return mouseTrackingMode;
+      },
+    },
+    _core: {
+      mouseStateService: { activeEncoding: 'SGR' },
+    },
+    input(data: string, wasUserInput: boolean) {
+      inputs.push({ data, wasUserInput });
+    },
+  } as unknown as Terminal;
+
+  const addon = new TouchSwipeAddon();
+  addon.onBinary(() => assert.fail('SGR should use terminal text input'));
+  addon.activate(mockTerminal);
+
+  const emitTouch = (type: string, touches: MockTouch[], changedTouches: MockTouch[] = touches) => {
+    dispatch(elListeners, type, {
+      touches: makeTouchList(touches),
+      changedTouches: makeTouchList(changedTouches),
+      preventDefault() {},
+      stopPropagation() {},
+    });
+  };
+  const emitTap = (pageX: number, pageY: number) => {
+    assert.ok(screenListeners.has('-xterm-gesturetap'));
+    dispatch(screenListeners, '-xterm-gesturetap', { pageX, pageY });
+  };
+
+  // Single-finger tap in ANY mode -> button 1 press + release
+  emitTouch('touchstart', [{ identifier: 1, clientX: 35, clientY: 65 }]);
+  emitTouch('touchend', [], [{ identifier: 1, clientX: 35, clientY: 65 }]);
+  emitTap(35, 65);
+  assert.deepEqual(inputs, [{ data: '\x1b[<0;3;3M\x1b[<0;3;3m', wasUserInput: false }]);
+
+  // Two-finger tap -> suppressed for both lifted fingers
+  emitTouch('touchstart', [{ identifier: 1, clientX: 35, clientY: 65 }]);
+  emitTouch(
+    'touchstart',
+    [
+      { identifier: 1, clientX: 35, clientY: 65 },
+      { identifier: 2, clientX: 95, clientY: 65 },
+    ],
+    [{ identifier: 2, clientX: 95, clientY: 65 }]
+  );
+  emitTouch(
+    'touchend',
+    [{ identifier: 2, clientX: 95, clientY: 65 }],
+    [{ identifier: 1, clientX: 35, clientY: 65 }]
+  );
+  emitTap(35, 65);
+  emitTouch('touchend', [], [{ identifier: 2, clientX: 95, clientY: 65 }]);
+  emitTap(95, 65);
+  assert.equal(inputs.length, 1);
+
+  // Horizontal swipe locks horizontal -> emits wheel-left only, suppresses trailing -xterm-gesturetap
+  emitTouch('touchstart', [{ identifier: 3, clientX: 200, clientY: 100 }]);
+  emitTouch('touchmove', [{ identifier: 3, clientX: 140, clientY: 100 }]);
+  emitTouch('touchend', [], [{ identifier: 3, clientX: 140, clientY: 100 }]);
+  emitTap(200, 100);
+  assert.deepEqual(inputs[1], { data: '\x1b[<66;20;5M', wasUserInput: false });
+  assert.equal(inputs.length, 2);
+
+  // Next single-finger tap resumes normally
+  emitTouch('touchstart', [{ identifier: 4, clientX: 15, clientY: 25 }]);
+  emitTouch('touchend', [], [{ identifier: 4, clientX: 15, clientY: 25 }]);
+  mouseTrackingMode = 'x10';
+  emitTap(15, 25);
+  assert.deepEqual(inputs[2], { data: '\x1b[<0;1;1M', wasUserInput: false });
+
+  // Inert terminal -> ignored
+  mouseTrackingMode = 'vt200';
+  inert = true;
+  emitTap(15, 25);
+  assert.equal(inputs.length, 3);
+  inert = false;
+
+  // Mouse tracking none -> ignored
+  mouseTrackingMode = 'none';
+  emitTap(15, 25);
+  assert.equal(inputs.length, 3);
+
+  addon.dispose();
+  assert.equal(elListeners.size, 0);
+  assert.equal(screenListeners.size, 0);
+});
+
+test('TouchSwipeAddon maps -xterm-gesturecontextmenu on screenElement to button 8', () => {
+  const elListeners = new Map<string, Set<(ev: Event) => void>>();
+  const screenListeners = new Map<string, Set<(ev: Event) => void>>();
+
+  const mockEl = {
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      let set = elListeners.get(type);
+      if (!set) {
+        set = new Set();
+        elListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      const set = elListeners.get(type);
+      if (!set) return;
+      set.delete(fn);
+      if (set.size === 0) elListeners.delete(type);
+    },
+  } as unknown as HTMLElement;
+
+  const mockScreenEl = {
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      let set = screenListeners.get(type);
+      if (!set) {
+        set = new Set();
+        screenListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      const set = screenListeners.get(type);
+      if (!set) return;
+      set.delete(fn);
+      if (set.size === 0) screenListeners.delete(type);
     },
     getBoundingClientRect() {
       return { left: 10, top: 20, width: 800, height: 480 };
@@ -330,9 +517,11 @@ test('TouchSwipeAddon maps -xterm-gesturecontextmenu on screenElement to button 
   addon.activate(mockTerminal);
 
   const emitContextMenu = (pageX: number, pageY: number) => {
-    const fn = screenListeners.get('-xterm-gesturecontextmenu');
-    assert.ok(fn, '-xterm-gesturecontextmenu listener should be registered on screenElement');
-    fn({ pageX, pageY } as unknown as Event);
+    const fns = screenListeners.get('-xterm-gesturecontextmenu');
+    assert.ok(fns && fns.size > 0, '-xterm-gesturecontextmenu listener should be registered on screenElement');
+    for (const fn of fns) {
+      fn({ pageX, pageY } as unknown as Event);
+    }
   };
 
   // vt200 -> sends press + release
@@ -373,6 +562,9 @@ test('DEFAULT long press and swipe preserve raw coordinate bytes at column 96 an
   addon.onBinary((data) => reports.push(Uint8Array.from(data, char => char.charCodeAt(0))));
   terminal.onData(() => assert.fail('Legacy reports must use binary input'));
 
+  screen.dispatchEvent(Object.assign(new Event('-xterm-gesturetap'), {
+    pageX: 955, pageY: 2225,
+  }));
   screen.dispatchEvent(Object.assign(new Event('-xterm-gesturecontextmenu'), {
     pageX: 955, pageY: 2225,
   }));
@@ -384,6 +576,7 @@ test('DEFAULT long press and swipe preserve raw coordinate bytes at column 96 an
   terminal.dispose();
 
   assert.deepEqual(reports, [
+    Uint8Array.of(27, 91, 77, 32, 0x80, 0xff, 27, 91, 77, 35, 0x80, 0xff),
     Uint8Array.of(27, 91, 77, 160, 0x80, 0xff, 27, 91, 77, 35, 0x80, 0xff),
     Uint8Array.of(27, 91, 77, 98, 0x80, 0xff),
   ]);

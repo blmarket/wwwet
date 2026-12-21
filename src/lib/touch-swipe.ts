@@ -10,6 +10,7 @@ export const SWIPE_LOCK_THRESHOLD_PX = 12;
 export const SWIPE_TRIGGER_THRESHOLD_PX = 48;
 export const SWIPE_AXIS_RATIO = 1.5;
 
+export const MOUSE_BUTTON_1_CODE = 0;
 export const MOUSE_BUTTON_8_CODE = 128;
 export const MOUSE_RELEASE_BUTTON_CODE = 3;
 export const MOUSE_WHEEL_LEFT_CODE = 66;
@@ -90,24 +91,41 @@ export function encodeWheelHorizontalEvent(
   return `\x1b[M${String.fromCharCode(b, cx, cy)}`;
 }
 
-export function encodeButton8ClickEvent(
+export function encodeMouseClickEvent(
+  buttonCode: number,
   coords: TerminalMouseCoords,
   encoding: MouseEncoding,
   release = false
 ): string {
   if (encoding === 'SGR') {
-    return `\x1b[<${MOUSE_BUTTON_8_CODE};${coords.col};${coords.row}${release ? 'm' : 'M'}`;
+    return `\x1b[<${buttonCode};${coords.col};${coords.row}${release ? 'm' : 'M'}`;
   }
   if (encoding === 'SGR_PIXELS') {
-    return `\x1b[<${MOUSE_BUTTON_8_CODE};${coords.x};${coords.y}${release ? 'm' : 'M'}`;
+    return `\x1b[<${buttonCode};${coords.x};${coords.y}${release ? 'm' : 'M'}`;
   }
-  const b = (release ? MOUSE_RELEASE_BUTTON_CODE : MOUSE_BUTTON_8_CODE) + 32;
+  const b = (release ? MOUSE_RELEASE_BUTTON_CODE : buttonCode) + 32;
   const cx = coords.col + 32;
   const cy = coords.row + 32;
   if (b > 255 || cx > 255 || cy > 255) {
     return '';
   }
   return `\x1b[M${String.fromCharCode(b, cx, cy)}`;
+}
+
+export function encodeButton1ClickEvent(
+  coords: TerminalMouseCoords,
+  encoding: MouseEncoding,
+  release = false
+): string {
+  return encodeMouseClickEvent(MOUSE_BUTTON_1_CODE, coords, encoding, release);
+}
+
+export function encodeButton8ClickEvent(
+  coords: TerminalMouseCoords,
+  encoding: MouseEncoding,
+  release = false
+): string {
+  return encodeMouseClickEvent(MOUSE_BUTTON_8_CODE, coords, encoding, release);
 }
 
 interface TrackedSwipe {
@@ -232,12 +250,13 @@ export interface BindTerminalHorizontalSwipeOptions {
   terminalEl: HTMLElement;
   isActive: () => boolean;
   onSwipe: (direction: SwipeDirection, clientX: number, clientY: number) => void;
+  onHorizontalLock?: () => void;
 }
 
 export function bindTerminalHorizontalSwipe(
   options: BindTerminalHorizontalSwipeOptions
 ): () => void {
-  const { terminalEl, isActive, onSwipe } = options;
+  const { terminalEl, isActive, onSwipe, onHorizontalLock } = options;
   const tracker = new TouchHorizontalSwipeTracker();
 
   const handleTouchStart = (ev: TouchEvent): void => {
@@ -257,6 +276,7 @@ export function bindTerminalHorizontalSwipe(
     if (result.lockedHorizontal) {
       ev.preventDefault();
       ev.stopPropagation();
+      onHorizontalLock?.();
     }
     if (result.swipe) {
       onSwipe(result.swipe.direction, result.swipe.startX, result.swipe.startY);
@@ -329,10 +349,24 @@ export class TouchSwipeAddon implements ITerminalAddon {
         terminal.input(report, false);
       }
     };
+    let suppressGestureClick = false;
+    const handleTouchStartGuard = (ev: TouchEvent): void => {
+      if (ev.touches.length === 1 && (ev.changedTouches?.length ?? 1) === 1) {
+        suppressGestureClick = false;
+      } else if (ev.touches.length > 1) {
+        suppressGestureClick = true;
+      }
+    };
+    targetEl.addEventListener('touchstart', handleTouchStartGuard, { passive: true });
+
     const unbindSwipe = bindTerminalHorizontalSwipe({
       terminalEl: targetEl,
       isActive: () => isWheelMouseTrackingActive(terminal.modes.mouseTrackingMode),
+      onHorizontalLock: () => {
+        suppressGestureClick = true;
+      },
       onSwipe: (direction, clientX, clientY) => {
+        suppressGestureClick = true;
         const coords = computeTerminalCoords(
           clientX,
           clientY,
@@ -346,7 +380,8 @@ export class TouchSwipeAddon implements ITerminalAddon {
       },
     });
 
-    const handleGestureContextMenu = (ev: Event): void => {
+    const sendGestureClick = (ev: Event, buttonCode: number): void => {
+      if (suppressGestureClick || targetEl.inert) return;
       const mode = terminal.modes.mouseTrackingMode;
       if (mode === 'none') return;
       const { pageX, pageY } = ev as Event & { pageX: number; pageY: number };
@@ -362,14 +397,24 @@ export class TouchSwipeAddon implements ITerminalAddon {
       );
       if (!coords) return;
       const encoding = getTerminalMouseEncoding(terminal);
-      const press = encodeButton8ClickEvent(coords, encoding, false);
-      const release = mode === 'x10' ? '' : encodeButton8ClickEvent(coords, encoding, true);
+      const press = encodeMouseClickEvent(buttonCode, coords, encoding, false);
+      const release = mode === 'x10' ? '' : encodeMouseClickEvent(buttonCode, coords, encoding, true);
       sendReport(press + release, encoding);
     };
+
+    const handleGestureTap = (ev: Event): void => {
+      sendGestureClick(ev, MOUSE_BUTTON_1_CODE);
+    };
+    const handleGestureContextMenu = (ev: Event): void => {
+      sendGestureClick(ev, MOUSE_BUTTON_8_CODE);
+    };
+    screenEl.addEventListener('-xterm-gesturetap', handleGestureTap);
     screenEl.addEventListener('-xterm-gesturecontextmenu', handleGestureContextMenu);
 
     this.unbind = () => {
       unbindSwipe();
+      targetEl.removeEventListener('touchstart', handleTouchStartGuard);
+      screenEl.removeEventListener('-xterm-gesturetap', handleGestureTap);
       screenEl.removeEventListener('-xterm-gesturecontextmenu', handleGestureContextMenu);
     };
   }
